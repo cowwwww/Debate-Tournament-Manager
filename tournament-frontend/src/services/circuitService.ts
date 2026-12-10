@@ -1,8 +1,8 @@
+import { listMatchesByTournament, type Match } from './matchService';
 import pb from './pocketbase';
-import type { Match } from './matchService';
 
 export type RoundType = 'preliminary' | 'quarterfinal' | 'semifinal' | 'final';
-export type CircuitStatus = 'draft' | 'published' | 'in_progress' | 'completed';
+export type CircuitStatus = 'published';
 
 export interface CircuitRound {
   id: string;
@@ -11,7 +11,6 @@ export interface CircuitRound {
   roundType: RoundType;
   roundNumber: number;
   matches: CircuitMatch[];
-  scheduledAt?: string;
   status: 'pending' | 'in_progress' | 'completed';
   createdAt: string;
   updatedAt: string;
@@ -26,120 +25,110 @@ export interface CircuitMatch {
   sideBName?: string;
   judgeIds: string[];
   judgeNames?: string[];
+  chairmanId?: string;
+  hostName?: string;
+  sideACompetingMembers?: string[];
+  sideBCompetingMembers?: string[];
   room?: string;
   scheduledAt?: string;
-  result?: {
-    winner: 'A' | 'B' | 'tie';
-    scores: {
-      sideA: number;
-      sideB: number;
-    };
-    judgeScores: Array<{
-      judgeId: string;
-      judgeName: string;
-      sideAScore: number;
-      sideBScore: number;
-      notes?: string;
-    }>;
-  };
+  sourceMatchCode?: string;
+  preparationTime?: string;
+  matchTime?: string;
+  meetingNumber?: string;
+  voteResult?: string;
+  bestDebater?: string;
+  recordingUrl?: string;
+  sourceJudgeText?: string;
+  result?: string;
   status: 'scheduled' | 'in_progress' | 'completed' | 'cancelled';
-  createdAt: string;
-  updatedAt: string;
 }
 
 export interface Circuit {
   id: string;
   tournamentId: string;
   name: string;
-  description?: string;
   rounds: CircuitRound[];
   status: CircuitStatus;
   totalTeams: number;
   currentRound: number;
-  bracketType: 'single_elimination' | 'double_elimination' | 'round_robin';
+  bracketType: 'single_elimination' | 'round_robin';
   createdAt: string;
   updatedAt: string;
 }
 
-const mapCircuitRecord = (record: any): Circuit => ({
-  id: record.id,
-  tournamentId: record.tournamentId,
-  name: record.name || '比赛对阵图',
-  description: record.description,
-  rounds: record.rounds || [],
-  status: (record.status as CircuitStatus) || 'draft',
-  totalTeams: record.totalTeams || 0,
-  currentRound: record.currentRound || 1,
-  bracketType: (record.bracketType as Circuit['bracketType']) || 'single_elimination',
-  createdAt: record.created || '',
-  updatedAt: record.updated || '',
-});
+function roundNumber(label: string): number {
+  return Number(label.match(/\d+/)?.[0] || 1);
+}
 
-const mapRoundRecord = (record: any): CircuitRound => ({
-  id: record.id,
-  tournamentId: record.tournamentId,
-  roundName: record.roundName || `第${record.roundNumber}轮`,
-  roundType: (record.roundType as RoundType) || 'preliminary',
-  roundNumber: record.roundNumber || 1,
-  matches: record.matches || [],
-  scheduledAt: record.scheduledAt,
-  status: (record.status as CircuitRound['status']) || 'pending',
-  createdAt: record.created || '',
-  updatedAt: record.updated || '',
-});
+function roundType(number: number, totalRounds: number): RoundType {
+  if (number === totalRounds) return 'final';
+  if (number === totalRounds - 1) return 'semifinal';
+  if (number === totalRounds - 2) return 'quarterfinal';
+  return 'preliminary';
+}
 
-const mapMatchRecord = (record: any): CircuitMatch => ({
-  id: record.id,
-  roundId: record.roundId,
-  sideAId: record.sideAId,
-  sideBId: record.sideBId,
-  sideAName: record.sideAName,
-  sideBName: record.sideBName,
-  judgeIds: record.judgeIds || [],
-  judgeNames: record.judgeNames,
-  room: record.room,
-  scheduledAt: record.scheduledAt,
-  result: record.result,
-  status: (record.status as CircuitMatch['status']) || 'scheduled',
-  createdAt: record.created || '',
-  updatedAt: record.updated || '',
-});
+function circuitFromMatches(tournamentId: string, matches: Match[], totalTeams = 0): Circuit | null {
+  if (matches.length === 0) return null;
+  const grouped = new Map<string, Match[]>();
+  for (const match of matches) {
+    const current = grouped.get(match.round) || [];
+    current.push(match);
+    grouped.set(match.round, current);
+  }
+  const entries = [...grouped.entries()].sort(
+    ([a], [b]) => roundNumber(a) - roundNumber(b) || a.localeCompare(b)
+  );
+  const usedTeams = new Set(matches.flatMap((match) => [match.sideAId, match.sideBId]).filter(Boolean));
+  const rounds: CircuitRound[] = entries.map(([name, roundMatches], index) => ({
+    id: `${tournamentId}-round-${index + 1}`,
+    tournamentId,
+    roundName: name,
+    roundType: matches[0].bracketType === 'round_robin' ? 'preliminary' : roundType(index + 1, Math.max(entries.length, Math.ceil(Math.log2(usedTeams.size)))),
+    roundNumber: index + 1,
+    matches: roundMatches.slice().sort((a,b) => (a.bracketPosition ?? 0) - (b.bracketPosition ?? 0)).map((match) => ({
+      id: match.id,
+      roundId: `${tournamentId}-round-${index + 1}`,
+      sideAId: match.sideAId,
+      sideBId: match.sideBId,
+      judgeIds: match.judgeIds,
+      chairmanId: match.chairmanId,
+      hostName: match.hostName,
+      sideACompetingMembers: match.sideACompetingMembers,
+      sideBCompetingMembers: match.sideBCompetingMembers,
+      room: match.room,
+      scheduledAt: match.scheduledAt,
+      sourceMatchCode: match.sourceMatchCode,
+      preparationTime: match.preparationTime,
+      matchTime: match.matchTime,
+      meetingNumber: match.meetingNumber,
+      voteResult: match.voteResult,
+      bestDebater: match.bestDebater,
+      recordingUrl: match.recordingUrl,
+      sourceJudgeText: match.sourceJudgeText,
+      result: match.result,
+      status: match.status || (match.result ? 'completed' : 'scheduled'),
+    })),
+    status: roundMatches.every((match) => Boolean(match.result)) ? 'completed' : roundMatches.some(m => m.result || m.status === 'in_progress') ? 'in_progress' : 'pending',
+    createdAt: roundMatches[0]?.createdAt || '',
+    updatedAt: roundMatches[0]?.updatedAt || '',
+  }));
+  return {
+    id: tournamentId,
+    tournamentId,
+    name: '赛事对阵图',
+    rounds,
+    status: 'published',
+    totalTeams: totalTeams || usedTeams.size,
+    currentRound: rounds.find((round) => round.status !== 'completed')?.roundNumber || rounds.length,
+    bracketType: matches[0]?.bracketType || (entries.length > 1 && matches.length >= usedTeams.size ? 'round_robin' : 'single_elimination'),
+    createdAt: matches[0]?.createdAt || '',
+    updatedAt: matches[0]?.updatedAt || '',
+  };
+}
 
 export const getCircuit = async (tournamentId: string): Promise<Circuit | null> => {
-  try {
-    const records = await pb.collection('circuits').getFullList({
-      filter: `tournamentId="${tournamentId}"`,
-    });
-
-    if (records.length > 0) {
-      return mapCircuitRecord(records[0]);
-    }
-    return null;
-  } catch (error) {
-    console.error('Error getting circuit:', error);
-    return null;
-  }
-};
-
-export const createCircuit = async (
-  circuit: Omit<Circuit, 'id' | 'createdAt' | 'updatedAt'>
-): Promise<Circuit> => {
-  try {
-    const record = await pb.collection('circuits').create(circuit);
-    return mapCircuitRecord(record);
-  } catch (error) {
-    console.error('Error creating circuit:', error);
-    throw new Error('Failed to create circuit');
-  }
-};
-
-export const updateCircuit = async (id: string, circuit: Partial<Circuit>): Promise<void> => {
-  try {
-    await pb.collection('circuits').update(id, circuit);
-  } catch (error) {
-    console.error('Error updating circuit:', error);
-    throw new Error('Failed to update circuit');
-  }
+  const matches = await listMatchesByTournament(tournamentId);
+  return circuitFromMatches(tournamentId, matches);
 };
 
 export const generateBracket = async (
@@ -147,160 +136,15 @@ export const generateBracket = async (
   teamIds: string[],
   bracketType: Circuit['bracketType'] = 'single_elimination'
 ): Promise<Circuit> => {
-  const rounds: CircuitRound[] = [];
-  let currentTeams = [...teamIds];
-
-  // For single elimination, create rounds until we have a winner
-  let roundNumber = 1;
-  while (currentTeams.length > 1) {
-    const round: CircuitRound = {
-      id: `round-${tournamentId}-${roundNumber}`,
-      tournamentId,
-      roundName: `第${roundNumber}轮`,
-      roundType: roundNumber === 1 ? 'preliminary' :
-                currentTeams.length === 2 ? 'final' :
-                currentTeams.length === 4 ? 'semifinal' :
-                currentTeams.length === 8 ? 'quarterfinal' : 'preliminary',
-      roundNumber,
-      matches: [],
-      status: 'pending',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-
-    // Pair up teams for this round
-    for (let i = 0; i < currentTeams.length; i += 2) {
-      if (i + 1 < currentTeams.length) {
-        const match: CircuitMatch = {
-          id: `match-${tournamentId}-r${roundNumber}-m${Math.floor(i/2) + 1}`,
-          roundId: round.id,
-          sideAId: currentTeams[i],
-          sideBId: currentTeams[i + 1],
-          judgeIds: [],
-          status: 'scheduled',
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        };
-        round.matches.push(match);
-      } else {
-        // Odd team out - bye to next round
-        currentTeams.splice(i, 1);
-        break;
-      }
-    }
-
-    rounds.push(round);
-
-    // Prepare teams for next round (winners)
-    // In a real implementation, this would be determined by match results
-    // For now, just take the first half
-    currentTeams = currentTeams.slice(0, Math.ceil(currentTeams.length / 2));
-    roundNumber++;
-  }
-
-  const circuit: Circuit = {
-    id: `circuit-${tournamentId}`,
-    tournamentId,
-    name: '自动生成对阵图',
-    rounds,
-    status: 'draft',
-    totalTeams: teamIds.length,
-    currentRound: 1,
-    bracketType,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  };
-
-  return await createCircuit(circuit);
+  await pb.send(`/api/brackets/${tournamentId}/generate`, {
+    method: 'POST', body: { teamIds, bracketType },
+  });
+  const circuit = await getCircuit(tournamentId);
+  if (!circuit) throw new Error('对阵已生成，但读取失败，请刷新');
+  return circuit;
 };
 
-export const updateMatchResult = async (
-  circuitId: string,
-  matchId: string,
-  result: CircuitMatch['result']
-): Promise<void> => {
-  try {
-    await pb.collection('circuit_matches').update(matchId, { result, status: 'completed' });
-  } catch (error) {
-    console.error('Error updating match result:', error);
-    throw new Error('Failed to update match result');
-  }
-};
-
-export const assignJudgesToMatch = async (
-  matchId: string,
-  judgeIds: string[]
-): Promise<void> => {
-  try {
-    await pb.collection('circuit_matches').update(matchId, { judgeIds });
-  } catch (error) {
-    console.error('Error assigning judges:', error);
-    throw new Error('Failed to assign judges');
-  }
-};
-
-export const getRoundMatches = async (roundId: string): Promise<CircuitMatch[]> => {
-  try {
-    const records = await pb.collection('circuit_matches').getFullList({
-      filter: `roundId="${roundId}"`,
-      sort: 'scheduledAt',
-    });
-    return records.map(mapMatchRecord);
-  } catch (error) {
-    console.error('Error getting round matches:', error);
-    return [];
-  }
-};
-
-export const publishCircuit = async (circuitId: string): Promise<void> => {
-  await updateCircuit(circuitId, { status: 'published' });
-};
-
-export const startCircuit = async (circuitId: string): Promise<void> => {
-  await updateCircuit(circuitId, { status: 'in_progress' });
-};
-
-export const completeCircuit = async (circuitId: string): Promise<void> => {
-  await updateCircuit(circuitId, { status: 'completed' });
-};
-
-// Utility functions for bracket generation
-export const shuffleArray = <T>(array: T[]): T[] => {
-  const shuffled = [...array];
-  for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-  }
-  return shuffled;
-};
-
-export const generateRoundRobinSchedule = (teams: string[]): CircuitMatch[] => {
-  const matches: CircuitMatch[] = [];
-  const numTeams = teams.length;
-
-  // Round-robin tournament scheduling
-  for (let round = 1; round < numTeams; round++) {
-    for (let i = 0; i < numTeams / 2; i++) {
-      const teamA = teams[i];
-      const teamB = teams[numTeams - 1 - i];
-
-      if (teamA && teamB) {
-        matches.push({
-          id: `rr-match-r${round}-m${i + 1}`,
-          roundId: `round-rr-${round}`,
-          sideAId: teamA,
-          sideBId: teamB,
-          judgeIds: [],
-          status: 'scheduled',
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        });
-      }
-    }
-
-    // Rotate teams for next round
-    teams.splice(1, 0, teams.pop()!);
-  }
-
-  return matches;
+export const advanceEliminationRound = async (circuit: Circuit): Promise<Circuit> => {
+  await pb.send(`/api/brackets/${circuit.tournamentId}/advance`, { method: 'POST', body: {} });
+  return (await getCircuit(circuit.tournamentId))!;
 };

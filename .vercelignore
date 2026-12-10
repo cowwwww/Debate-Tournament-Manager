@@ -1,4 +1,16 @@
 # Ignore pocketbase folder when deploying to Vercel
 # PocketBase should be deployed to Railway, not Vercel
 pocketbase/
+node_modules/
+**/node_modules/
+**/dist/
+.venv-speech/
+tournament-backend/
+scripts/
+.env*
+**/.env*
+.git/
+.DS_Store
+tournament-frontend/public/sounds/before1.MP4
+tournament-frontend/public/sounds/after2.MP4
 

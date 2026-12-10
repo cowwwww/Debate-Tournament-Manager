@@ -1,3 +1,4 @@
+import BracketBoard from '../components/BracketBoard';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Container,
@@ -15,18 +16,30 @@ import {
   MenuItem,
 } from '@mui/material';
 import { useParams } from 'react-router-dom';
-import { listMatchesByTournament, updateMatch, deleteMatch, createMatch, type Match } from '../services/matchService';
+import { listMatchesByTournament, deleteMatch, createMatch, type Match } from '../services/matchService';
 import { listRegistrationsByTournament, type Registration } from '../services/registrationService';
-import { getTournamentTeamMembers, type TeamMember } from '../services/teamMemberService';
+import { getTournamentTeamMembers, teamMemberRoleLabel, type TeamMember } from '../services/teamMemberService';
 import { listJudges, type Judge } from '../services/judgeService';
 import { Autocomplete } from '@mui/material';
+import { getTournamentById, type Tournament } from '../services/tournamentService';
+import { listScoresByMatch } from '../services/scoreService';
+import MatchEditorDialog from '../components/MatchEditorDialog';
 
-const ManageMatches: React.FC = () => {
-  const { id } = useParams<{ id: string }>();
+interface ManageMatchesProps {
+  tournamentId?: string;
+  createOnly?: boolean;
+  onMatchesChanged?: () => void;
+}
+
+const ManageMatches: React.FC<ManageMatchesProps> = ({ tournamentId, onMatchesChanged, createOnly = false }) => {
+  const { id: routeId } = useParams<{ id: string }>();
+  const id = tournamentId || routeId;
+  const [editingMatchId, setEditingMatchId] = useState<string | null>(null);
   const [matches, setMatches] = useState<Match[]>([]);
   const [registrations, setRegistrations] = useState<Registration[]>([]);
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
   const [judges, setJudges] = useState<Judge[]>([]);
+  const [tournament, setTournament] = useState<Tournament | null>(null);
   const [selectedSideA, setSelectedSideA] = useState<Registration | null>(null);
   const [selectedSideB, setSelectedSideB] = useState<Registration | null>(null);
   const [sideACompetingMembers, setSideACompetingMembers] = useState<Record<number, string>>({});
@@ -45,79 +58,60 @@ const ManageMatches: React.FC = () => {
     sideBId: '',
     judgeIds: [],
     chairmanId: '',
+    hostName: '',
     topicId: '',
     scheduledAt: '',
+    sourceMatchCode: '',
+    preparationTime: '',
+    matchTime: '',
+    meetingNumber: '',
+    voteResult: '',
+    bestDebater: '',
+    recordingUrl: '',
+    sourceJudgeText: '',
   });
 
   useEffect(() => {
+    let cancelled = false;
     const load = async () => {
       if (!id) return;
       try {
         setLoading(true);
-        const [mList, regList, memberList, judgeList] = await Promise.all([
+        const [mList, regList, memberList, judgeList, tournamentRecord] = await Promise.all([
           listMatchesByTournament(id),
           listRegistrationsByTournament(id),
           getTournamentTeamMembers(id),
-          listJudges(),
+          listJudges(id),
+          getTournamentById(id),
         ]);
+        if (cancelled) return;
         setMatches(mList);
-        setTeamMembers(memberList);
         setJudges(judgeList);
+        setTournament(tournamentRecord);
 
-        // If no registrations but we have team members, reconstruct teams from team_members
-        let finalRegistrations = regList;
-        if (regList.length === 0 && memberList.length > 0) {
-          const teamMap = new Map<string, Registration>();
-          memberList.forEach(member => {
-            if (!teamMap.has(member.registrationId)) {
-              teamMap.set(member.registrationId, {
-                id: member.registrationId,
-                tournamentId: id!,
-                teamName: member.registrationId, // Will be updated if leader found
-                participants: [],
-                status: 'approved' as const,
-                paymentStatus: 'paid' as const,
-                createdAt: member.createdAt || '',
-                updatedAt: member.updatedAt || ''
-              });
-            }
-            const team = teamMap.get(member.registrationId)!;
-            team.participants.push(member.name);
-            // Use leader name as team name if found
-            if (member.role === 'leader' && team.teamName === member.registrationId) {
-              team.teamName = `${member.name}队`;
-            }
-          });
-          finalRegistrations = Array.from(teamMap.values());
-          console.log('Reconstructed teams from team_members:', finalRegistrations.length);
-        }
-        setRegistrations(finalRegistrations);
+        // Only approved registrations can be scheduled into a match.
+        setRegistrations(regList.filter(registration => registration.status === 'approved'));
+        setTeamMembers(memberList);
       } catch (err) {
-        setError((err as Error).message || '加载对阵失败');
+        if (!cancelled) setError((err as Error).message || '加载对阵失败');
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
     load();
+    return () => { cancelled = true; };
   }, [id]);
-
-  const handleUpdateField = async (matchId: string, field: keyof Match, value: string | string[]) => {
-    try {
-      await updateMatch(matchId, { [field]: value });
-      setMatches((prev) =>
-        prev.map((m) => (m.id === matchId ? { ...m, [field]: value } : m))
-      );
-    } catch (err) {
-      alert('更新失败，请重试');
-      console.error(err);
-    }
-  };
 
   const handleDelete = async (matchId: string) => {
     if (!window.confirm('确认删除该对阵？')) return;
     try {
+      if ((await listScoresByMatch(matchId)).length > 0) {
+        alert('本场已有评分，不能删除对阵记录');
+        return;
+      }
       await deleteMatch(matchId);
       setMatches((prev) => prev.filter((m) => m.id !== matchId));
+      onMatchesChanged?.();
     } catch (err) {
       console.error(err);
       alert('删除失败，请重试');
@@ -130,37 +124,67 @@ const ManageMatches: React.FC = () => {
       alert('请填写正反方队伍');
       return;
     }
+    if (newMatch.sideAId === newMatch.sideBId) {
+      alert('正反方不能选择同一支队伍');
+      return;
+    }
     const sideASelected = Object.values(sideACompetingMembers).filter(name => name);
     const sideBSelected = Object.values(sideBCompetingMembers).filter(name => name);
-    if (sideASelected.length !== 4 || sideBSelected.length !== 4) {
-      alert('每个队伍必须选择4名上场队员（一辩到四辩）');
+    const requiredPlayers = Math.max(1, tournament?.playersPerTeam || 4);
+    if (sideASelected.length !== requiredPlayers || sideBSelected.length !== requiredPlayers) {
+      alert(`每个队伍必须选择 ${requiredPlayers} 名上场队员`);
+      return;
+    }
+    if (new Set(sideASelected).size !== sideASelected.length || new Set(sideBSelected).size !== sideBSelected.length) {
+      alert('同一名队员不能在同一场重复上场');
       return;
     }
     try {
       const payload: Omit<Match, 'id' | 'createdAt' | 'updatedAt'> = {
         tournamentId: id,
-        round: newMatch.round || 'R?',
+        round: newMatch.round?.trim() || '第1轮',
         room: newMatch.room || '',
         sideAId: newMatch.sideAId || '',
         sideBId: newMatch.sideBId || '',
         judgeIds: newMatch.judgeIds || [],
         chairmanId: newMatch.chairmanId || '',
+        hostName: newMatch.hostName || '',
         topicId: newMatch.topicId || '',
         scheduledAt: newMatch.scheduledAt || '',
+        sourceMatchCode: newMatch.sourceMatchCode || '',
+        preparationTime: newMatch.preparationTime || '',
+        matchTime: newMatch.matchTime || '',
+        meetingNumber: newMatch.meetingNumber || '',
+        voteResult: newMatch.voteResult || '',
+        bestDebater: newMatch.bestDebater || '',
+        recordingUrl: newMatch.recordingUrl || '',
+        sourceJudgeText: newMatch.sourceJudgeText || '',
         result: '',
+        status: 'scheduled',
         sideACompetingMembers: Object.values(sideACompetingMembers).filter(name => name),
         sideBCompetingMembers: Object.values(sideBCompetingMembers).filter(name => name),
       };
       const created = await createMatch(payload);
       setMatches((prev) => [...prev, created]);
+      onMatchesChanged?.();
       setNewMatch({
         round: '',
         room: '',
         sideAId: '',
         sideBId: '',
         judgeIds: [],
+        chairmanId: '',
+        hostName: '',
         topicId: '',
         scheduledAt: '',
+        sourceMatchCode: '',
+        preparationTime: '',
+        matchTime: '',
+        meetingNumber: '',
+        voteResult: '',
+        bestDebater: '',
+        recordingUrl: '',
+        sourceJudgeText: '',
       });
       setSelectedSideA(null);
       setSelectedSideB(null);
@@ -169,7 +193,7 @@ const ManageMatches: React.FC = () => {
       setSelectedJudges([]);
       setSelectedChairman(null);
     } catch (err) {
-      alert('创建失败，请检查字段');
+      alert(err instanceof Error ? err.message : '创建失败，请检查字段');
       console.error(err);
     }
   };
@@ -202,7 +226,6 @@ const ManageMatches: React.FC = () => {
     return registrations.filter((r) => {
       const haystack = [
         r.teamName,
-        r.category,
         r.participants?.join(' '),
         r.contact,
         r.wechatId,
@@ -213,6 +236,9 @@ const ManageMatches: React.FC = () => {
       return haystack.includes(keyword);
     });
   }, [regSearch, registrations]);
+  const requiredPlayers = Math.max(1, tournament?.playersPerTeam || 4);
+  const speakerPositions = Array.from({ length: requiredPlayers }, (_, index) => index + 1);
+  const speakerLabel = (position: number) => `第${position}辩`;
 
   if (loading) {
     return (
@@ -234,18 +260,18 @@ const ManageMatches: React.FC = () => {
 
   return (
     <Container maxWidth="lg" sx={{ py: 4 }}>
-      <Box sx={{ mb: 3 }}>
+      {!createOnly && <Box sx={{ mb: 3 }}>
         <Typography variant="h4" sx={{ fontWeight: 'bold' }}>
           对阵管理
         </Typography>
         <Typography variant="body2" color="text.secondary">
-          编辑对阵、裁判、时间、结果。评分维度在赛事配置中设置。
+          编辑对阵、裁判、主席、主控、上场名单、时间与结果。评分维度在赛事配置中设置。
         </Typography>
         <Stack direction="row" spacing={1} sx={{ mt: 1, flexWrap: 'wrap' }}>
           <Chip label="报名队伍/队员已载入，可下方查看" size="small" />
           <Chip label="可直接粘贴报名ID填入对阵" size="small" color="primary" />
         </Stack>
-      </Box>
+      </Box>}
 
       <Paper sx={{ p: 3, mb: 3 }}>
         <Typography variant="h6" sx={{ fontWeight: 'bold', mb: 2 }}>
@@ -258,7 +284,12 @@ const ManageMatches: React.FC = () => {
             onChange={(e) => setNewMatch((p) => ({ ...p, round: e.target.value }))}
           />
           <TextField
-            label="房间"
+            label="场次编号"
+            value={newMatch.sourceMatchCode || ''}
+            onChange={(e) => setNewMatch((p) => ({ ...p, sourceMatchCode: e.target.value }))}
+          />
+          <TextField
+            label="房间/会议链接"
             value={newMatch.room || ''}
             onChange={(e) => setNewMatch((p) => ({ ...p, room: e.target.value }))}
           />
@@ -271,6 +302,44 @@ const ManageMatches: React.FC = () => {
           fullWidth
           sx={{ mb: 2 }}
         />
+        <TextField
+          label="主控"
+          value={newMatch.hostName || ''}
+          onChange={(e) => setNewMatch((p) => ({ ...p, hostName: e.target.value }))}
+          placeholder="输入本场主控姓名"
+          fullWidth
+          sx={{ mb: 2 }}
+        />
+        <Grid container spacing={2} sx={{ mb: 2 }}>
+          <Grid item xs={12} sm={6} md={3}>
+            <TextField fullWidth label="备赛时段" value={newMatch.preparationTime || ''}
+              onChange={(e) => setNewMatch((p) => ({ ...p, preparationTime: e.target.value }))} />
+          </Grid>
+          <Grid item xs={12} sm={6} md={3}>
+            <TextField fullWidth label="正赛时段" value={newMatch.matchTime || ''}
+              onChange={(e) => setNewMatch((p) => ({ ...p, matchTime: e.target.value }))} />
+          </Grid>
+          <Grid item xs={12} sm={6} md={3}>
+            <TextField fullWidth label="会议号" value={newMatch.meetingNumber || ''}
+              onChange={(e) => setNewMatch((p) => ({ ...p, meetingNumber: e.target.value }))} />
+          </Grid>
+          <Grid item xs={12} sm={6} md={3}>
+            <TextField fullWidth label="票型" value={newMatch.voteResult || ''}
+              onChange={(e) => setNewMatch((p) => ({ ...p, voteResult: e.target.value }))} />
+          </Grid>
+          <Grid item xs={12} sm={6}>
+            <TextField fullWidth label="最佳辩手" value={newMatch.bestDebater || ''}
+              onChange={(e) => setNewMatch((p) => ({ ...p, bestDebater: e.target.value }))} />
+          </Grid>
+          <Grid item xs={12} sm={6}>
+            <TextField fullWidth label="录制链接" value={newMatch.recordingUrl || ''}
+              onChange={(e) => setNewMatch((p) => ({ ...p, recordingUrl: e.target.value }))} />
+          </Grid>
+          <Grid item xs={12}>
+            <TextField fullWidth label="原表评委说明" value={newMatch.sourceJudgeText || ''}
+              onChange={(e) => setNewMatch((p) => ({ ...p, sourceJudgeText: e.target.value }))} />
+          </Grid>
+        </Grid>
         <Grid container spacing={2} sx={{ mb: 2 }}>
           <Grid item xs={12} md={6}>
             <Autocomplete
@@ -288,21 +357,21 @@ const ManageMatches: React.FC = () => {
             {selectedSideA && (
               <Box sx={{ mt: 1 }}>
                 <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                  选择上场人员位置（包括领队和随评）：
+                  选择本场上场名单（可从整队名单中选出本场选手）：
                 </Typography>
-                {[1, 2, 3, 4].map(position => (
+                {speakerPositions.map(position => (
                   <Box key={position} sx={{ display: 'flex', alignItems: 'center', mb: 1 }}>
                     <Typography variant="body2" sx={{ minWidth: 60, fontWeight: 'bold' }}>
-                      {position === 1 ? '一辩' : position === 2 ? '二辩' : position === 3 ? '三辩' : '四辩'}:
+                      {speakerLabel(position)}:
                     </Typography>
                     <Select
                       size="small"
                       value={sideACompetingMembers[position] || ''}
                       onChange={(e) => {
-                        const selectedName = e.target.value;
+                        const selectedMemberId = e.target.value;
                         setSideACompetingMembers(prev => ({
                           ...prev,
-                          [position]: selectedName
+                          [position]: selectedMemberId
                         }));
                       }}
                       sx={{ minWidth: 150, ml: 1 }}
@@ -312,10 +381,10 @@ const ManageMatches: React.FC = () => {
                         <em>选择队员</em>
                       </MenuItem>
                       {teamMembers
-                        .filter(m => m.registrationId === selectedSideA.id)
+                        .filter(m => m.registrationId === selectedSideA.id && m.isCompeting !== false)
                         .map(member => (
-                          <MenuItem key={member.id} value={member.name}>
-                            {member.name} ({member.school || '未知学校'}) - {member.role === 'leader' ? '领队' : member.role === 'accompanying_judge' ? '随评' : '队员'}
+                          <MenuItem key={member.id} value={member.id}>
+                            {member.name} ({member.school || '未知学校'}) - {teamMemberRoleLabel(member)}
                           </MenuItem>
                         ))}
                     </Select>
@@ -340,21 +409,21 @@ const ManageMatches: React.FC = () => {
             {selectedSideB && (
               <Box sx={{ mt: 1 }}>
                 <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                  选择上场人员位置（包括领队和随评）：
+                  选择本场上场名单（可从整队名单中选出本场选手）：
                 </Typography>
-                {[1, 2, 3, 4].map(position => (
+                {speakerPositions.map(position => (
                   <Box key={position} sx={{ display: 'flex', alignItems: 'center', mb: 1 }}>
                     <Typography variant="body2" sx={{ minWidth: 60, fontWeight: 'bold' }}>
-                      {position === 1 ? '一辩' : position === 2 ? '二辩' : position === 3 ? '三辩' : '四辩'}:
+                      {speakerLabel(position)}:
                     </Typography>
                     <Select
                       size="small"
                       value={sideBCompetingMembers[position] || ''}
                       onChange={(e) => {
-                        const selectedName = e.target.value;
+                        const selectedMemberId = e.target.value;
                         setSideBCompetingMembers(prev => ({
                           ...prev,
-                          [position]: selectedName
+                          [position]: selectedMemberId
                         }));
                       }}
                       sx={{ minWidth: 150, ml: 1 }}
@@ -364,10 +433,10 @@ const ManageMatches: React.FC = () => {
                         <em>选择队员</em>
                       </MenuItem>
                       {teamMembers
-                        .filter(m => m.registrationId === selectedSideB.id)
+                        .filter(m => m.registrationId === selectedSideB.id && m.isCompeting !== false)
                         .map(member => (
-                          <MenuItem key={member.id} value={member.name}>
-                            {member.name} ({member.school || '未知学校'}) - {member.role === 'leader' ? '领队' : member.role === 'accompanying_judge' ? '随评' : '队员'}
+                          <MenuItem key={member.id} value={member.id}>
+                            {member.name} ({member.school || '未知学校'}) - {teamMemberRoleLabel(member)}
                           </MenuItem>
                         ))}
                     </Select>
@@ -381,6 +450,7 @@ const ManageMatches: React.FC = () => {
           <Autocomplete
             multiple
             options={judges}
+            getOptionDisabled={judge => ['pending','rejected'].includes(judge.status || '') || Boolean(judge.teamId && [newMatch.sideAId, newMatch.sideBId].includes(judge.teamId)) || judge.id === selectedChairman?.id}
             getOptionLabel={(judge) => `${judge.fullName} (${judge.judgeTypes?.[0] || '未分类'})`}
             value={selectedJudges}
             onChange={(_, newValue) => {
@@ -394,6 +464,7 @@ const ManageMatches: React.FC = () => {
           />
           <Autocomplete
             options={judges}
+            getOptionDisabled={judge => ['pending','rejected'].includes(judge.status || '') || Boolean(judge.teamId && [newMatch.sideAId, newMatch.sideBId].includes(judge.teamId)) || selectedJudges.some(j => j.id === judge.id)}
             getOptionLabel={(judge) => `${judge.fullName} (${judge.judgeTypes?.[0] || '未分类'})`}
             value={selectedChairman}
             onChange={(_, newValue) => {
@@ -413,18 +484,27 @@ const ManageMatches: React.FC = () => {
             fullWidth
           />
         </Stack>
+        <BracketBoard rounds={[{title: newMatch.round || '第1轮', games: [{
+          a: regMap[newMatch.sideAId || ''] || '待选择正方', b: regMap[newMatch.sideBId || ''] || '待选择反方'
+        }]}]} />
         <Button variant="contained" onClick={handleCreate}>
           创建对阵
         </Button>
       </Paper>
 
+      {!createOnly && <>
       <Grid container spacing={2}>
-        {matches.map((m) => (
+        {matches.map((m, index) => (
           <Grid item xs={12} md={6} key={m.id}>
             <Card sx={{ borderRadius: 2, border: '1px solid #e0e0e0' }}>
               <CardContent>
                 <Stack direction="row" spacing={1} sx={{ mb: 1 }}>
+                  <Button size="small" variant="outlined" onClick={() => setEditingMatchId(m.id)}
+                    aria-label={`编辑场次 ${m.sourceMatchCode || index + 1}`}>
+                    {m.sourceMatchCode || index + 1}
+                  </Button>
                   <Chip label={m.round || '未命名轮次'} color="primary" size="small" />
+
                   {m.room && <Chip label={m.room} size="small" />}
                 </Stack>
                 <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
@@ -438,144 +518,8 @@ const ManageMatches: React.FC = () => {
                     辩题：{m.topicId}
                   </Typography>
                 )}
-                <TextField
-                  fullWidth
-                  label="辩题"
-                  value={m.topicId || ''}
-                  onChange={(e) => handleUpdateField(m.id, 'topicId', e.target.value)}
-                  sx={{ mb: 1 }}
-                />
-                <Autocomplete
-                  options={registrations}
-                  getOptionLabel={(option) => option.teamName}
-                  value={registrations.find(r => r.id === m.sideAId) || null}
-                  onChange={(_, newValue) => handleUpdateField(m.id, 'sideAId', newValue?.id || '')}
-                  renderInput={(params) => <TextField {...params} label="正方队伍" sx={{ mb: 1 }} />}
-                />
-                <Autocomplete
-                  options={registrations}
-                  getOptionLabel={(option) => option.teamName}
-                  value={registrations.find(r => r.id === m.sideBId) || null}
-                  onChange={(_, newValue) => handleUpdateField(m.id, 'sideBId', newValue?.id || '')}
-                  renderInput={(params) => <TextField {...params} label="反方队伍" sx={{ mb: 1 }} />}
-                />
-
-                {/* Competing members selection for existing matches */}
-                {m.sideAId && (
-                  <Box sx={{ mt: 2, mb: 2 }}>
-                    <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                      正方选择上场人员位置（包括领队和随评）：
-                    </Typography>
-                    {[1, 2, 3, 4].map(position => {
-                      const currentMembers = m.sideACompetingMembers || [];
-                      return (
-                        <Box key={position} sx={{ display: 'flex', alignItems: 'center', mb: 1 }}>
-                          <Typography variant="body2" sx={{ minWidth: 60, fontWeight: 'bold' }}>
-                            {position === 1 ? '一辩' : position === 2 ? '二辩' : position === 3 ? '三辩' : '四辩'}:
-                          </Typography>
-                          <Select
-                            size="small"
-                            value={currentMembers[position - 1] || ''}
-                            onChange={(e) => {
-                              const selectedName = e.target.value;
-                              const newMembers = [...(currentMembers || [])];
-                              newMembers[position - 1] = selectedName;
-                              // Remove empty strings and filter to max 4 members
-                              const filteredMembers = newMembers.filter(name => name).slice(0, 4);
-                              handleUpdateField(m.id, 'sideACompetingMembers', filteredMembers);
-                            }}
-                            sx={{ minWidth: 150, ml: 1 }}
-                            displayEmpty
-                          >
-                            <MenuItem value="">
-                              <em>选择队员</em>
-                            </MenuItem>
-                            {teamMembers
-                              .filter(member => member.registrationId === m.sideAId)
-                              .map(member => (
-                                <MenuItem key={member.id} value={member.name}>
-                                  {member.name} ({member.school || '未知学校'}) - {member.role === 'leader' ? '领队' : member.role === 'accompanying_judge' ? '随评' : '队员'}
-                                </MenuItem>
-                              ))}
-                          </Select>
-                        </Box>
-                      );
-                    })}
-                  </Box>
-                )}
-
-                {m.sideBId && (
-                  <Box sx={{ mt: 2, mb: 2 }}>
-                    <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                      反方选择上场人员位置（包括领队和随评）：
-                    </Typography>
-                    {[1, 2, 3, 4].map(position => {
-                      const currentMembers = m.sideBCompetingMembers || [];
-                      return (
-                        <Box key={position} sx={{ display: 'flex', alignItems: 'center', mb: 1 }}>
-                          <Typography variant="body2" sx={{ minWidth: 60, fontWeight: 'bold' }}>
-                            {position === 1 ? '一辩' : position === 2 ? '二辩' : position === 3 ? '三辩' : '四辩'}:
-                          </Typography>
-                          <Select
-                            size="small"
-                            value={currentMembers[position - 1] || ''}
-                            onChange={(e) => {
-                              const selectedName = e.target.value;
-                              const newMembers = [...(currentMembers || [])];
-                              newMembers[position - 1] = selectedName;
-                              // Remove empty strings and filter to max 4 members
-                              const filteredMembers = newMembers.filter(name => name).slice(0, 4);
-                              handleUpdateField(m.id, 'sideBCompetingMembers', filteredMembers);
-                            }}
-                            sx={{ minWidth: 150, ml: 1 }}
-                            displayEmpty
-                          >
-                            <MenuItem value="">
-                              <em>选择队员</em>
-                            </MenuItem>
-                            {teamMembers
-                              .filter(member => member.registrationId === m.sideBId)
-                              .map(member => (
-                                <MenuItem key={member.id} value={member.name}>
-                                  {member.name} ({member.school || '未知学校'}) - {member.role === 'leader' ? '领队' : member.role === 'accompanying_judge' ? '随评' : '队员'}
-                                </MenuItem>
-                              ))}
-                          </Select>
-                        </Box>
-                      );
-                    })}
-                  </Box>
-                )}
-                <Autocomplete
-                  multiple
-                  options={judges}
-                  getOptionLabel={(judge) => `${judge.fullName} (${judge.judgeTypes?.[0] || '未分类'})`}
-                  value={judges.filter(j => m.judgeIds?.includes(j.id))}
-                  onChange={(_, newValue) => handleUpdateField(m.id, 'judgeIds', newValue.map(j => j.id))}
-                  renderInput={(params) => <TextField {...params} label="裁判" sx={{ mb: 1 }} />}
-                />
-                <Autocomplete
-                  options={judges}
-                  getOptionLabel={(judge) => `${judge.fullName} (${judge.judgeTypes?.[0] || '未分类'})`}
-                  value={judges.find(j => j.id === m.chairmanId) || null}
-                  onChange={(_, newValue) => handleUpdateField(m.id, 'chairmanId', newValue?.id || '')}
-                  renderInput={(params) => <TextField {...params} label="主席" sx={{ mb: 1 }} />}
-                />
-                <TextField
-                  fullWidth
-                  label="时间"
-                  value={m.scheduledAt || ''}
-                  onChange={(e) => handleUpdateField(m.id, 'scheduledAt', e.target.value)}
-                  sx={{ mb: 1 }}
-                />
-                <TextField
-                  fullWidth
-                  label="结果"
-                  value={m.result || ''}
-                  onChange={(e) => handleUpdateField(m.id, 'result', e.target.value)}
-                  sx={{ mb: 1 }}
-                />
                 <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+                  <Button size="small" onClick={() => setEditingMatchId(m.id)}>详情 / 编辑</Button>
                   <Button size="small" variant="outlined" onClick={() => handleDelete(m.id)}>
                     删除
                   </Button>
@@ -593,7 +537,7 @@ const ManageMatches: React.FC = () => {
               报名队伍 / 队员
             </Typography>
             <Typography variant="body2" color="text.secondary">
-              用于确认 circuit / 组别、队伍成员，便于对阵分配。
+              用于确认 circuit、队伍成员，便于对阵分配。
             </Typography>
           </Box>
           <Box sx={{ flex: 1 }} />
@@ -615,7 +559,6 @@ const ManageMatches: React.FC = () => {
                   <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
                     {reg.teamName}
                   </Typography>
-                  {reg.category && <Chip label={reg.category} size="small" color="primary" />}
                   <Chip label={`状态: ${reg.status}`} size="small" />
                   <Chip label={`支付: ${reg.paymentStatus}`} size="small" />
                 </Stack>
@@ -630,9 +573,14 @@ const ManageMatches: React.FC = () => {
           </Stack>
         )}
       </Paper>
+      <MatchEditorDialog matchId={editingMatchId} onClose={() => setEditingMatchId(null)}
+        onSaved={(updated) => {
+          setMatches((previous) => previous.map((match) => match.id === updated.id ? updated : match));
+          onMatchesChanged?.();
+        }} />
+      </>}
     </Container>
   );
 };
 
 export default ManageMatches;
-

@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import {
+  Alert,
   Container,
   Typography,
   Paper,
@@ -9,12 +10,7 @@ import {
   CardActions,
   Button,
   Box,
-  // Chip,
   IconButton,
-  // Dialog,
-  // DialogTitle,
-  // DialogContent,
-  // DialogActions,
 } from '@mui/material';
 import {
   Timer as TimerIcon,
@@ -28,6 +24,7 @@ const ProjectList = () => {
   const navigate = useNavigate();
   const [projects, setProjects] = useState<TimerProject[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     loadProjects();
@@ -39,17 +36,11 @@ const ProjectList = () => {
       setProjects(data);
     } catch (error) {
       console.error('Error loading timer projects:', error);
+      setError('加载计时器失败，请稍后重试');
     } finally {
       setLoading(false);
     }
   };
-
-  // const formatDuration = (seconds: number) => {
-  //   const hours = Math.floor(seconds / 3600);
-  //   const minutes = Math.floor((seconds % 3600) / 60);
-  //   const secs = seconds % 60;
-  //   return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-  // };
 
   return (
     <Container maxWidth="lg" sx={{ py: 4 }}>
@@ -72,7 +63,7 @@ const ProjectList = () => {
         </Button>
       </Box>
 
-      {loading ? (
+      {error ? <Alert severity="error">{error}</Alert> : loading ? (
         <Paper sx={{ p: 4, textAlign: 'center' }}>
           <Typography>加载中...</Typography>
         </Paper>

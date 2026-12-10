@@ -1,5 +1,8 @@
-import { useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import pb from '../services/pocketbase';
+import { hasAdminAccess } from '../services/accessService';
+import TournamentParticipants from '../components/TournamentParticipants';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
 import {
   Container,
   Typography,
@@ -11,6 +14,16 @@ import {
   Grid,
   Tabs,
   Tab,
+  Button,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableRow,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
 } from '@mui/material';
 import { getTournamentById, type Tournament } from '../services/tournamentService';
 import { listRegistrationsByTournament, type Registration } from '../services/registrationService';
@@ -18,6 +31,8 @@ import { listMatchesByTournament, type Match } from '../services/matchService';
 import { getTournamentTeamMembers, type TeamMember } from '../services/teamMemberService';
 import { listJudges, type Judge } from '../services/judgeService';
 import MatchDetailPanel from '../components/MatchDetailPanel';
+import CircuitDiagram from '../components/CircuitDiagram';
+import { getCircuit } from '../services/circuitService';
 
 interface TabPanelProps {
   children?: React.ReactNode;
@@ -36,13 +51,14 @@ function TabPanel(props: TabPanelProps) {
       aria-labelledby={`tournament-tab-${index}`}
       {...other}
     >
-      {value === index && <Box sx={{ p: 3 }}>{children}</Box>}
+      {value === index && <Box sx={{ py: 2 }}>{children}</Box>}
     </div>
   );
 }
 
 const TournamentDetail = () => {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const [tournament, setTournament] = useState<Tournament | null>(null);
   const [loading, setLoading] = useState(true);
   const [registrations, setRegistrations] = useState<Registration[]>([]);
@@ -50,74 +66,100 @@ const TournamentDetail = () => {
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
   const [judges, setJudges] = useState<Judge[]>([]);
   const [tabValue, setTabValue] = useState(0);
-  const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (id) {
-      // Handle special case for ada-2026-fastdebate URL
-      const tournamentId = id === 'ada-2026-fastdebate' ? '9jv180qufoqwmqa' : id;
-      loadTournament(tournamentId);
-    }
-  }, [id]);
+  const [dialogMatchId, setDialogMatchId] = useState<string | null>(null);
+  const teamName = (teamId: string) => registrations.find(r => r.id === teamId)?.teamName || teamMembers.find(m => m.registrationId === teamId)?.name || '待定';
+  const dialogMatch = matches.find((match) => match.id === dialogMatchId);
 
-  const loadTournament = async (tournamentId: string) => {
+  const loadRevision = useRef(0);
+  const loadTournament = useCallback(async (tournamentId: string) => {
+    const revision = ++loadRevision.current;
     try {
       const data = await getTournamentById(tournamentId);
-      setTournament(data);
-      // Load related data
-      const [regData, matchData, memberData, judgeData] = await Promise.all([
-        listRegistrationsByTournament(tournamentId),
+
+      const [regData, matchData, memberData, judgeData, circuit, publicRoster] = await Promise.all([
+        hasAdminAccess() ? listRegistrationsByTournament(tournamentId) : Promise.resolve<Registration[]>([]),
         listMatchesByTournament(tournamentId),
-        getTournamentTeamMembers(tournamentId),
-        listJudges(),
+        hasAdminAccess() ? getTournamentTeamMembers(tournamentId) : Promise.resolve<TeamMember[]>([]),
+        listJudges(tournamentId),
+        getCircuit(tournamentId),
+        pb.send<{ registrations: Array<{ id: string; teamName: string }>; members: Array<{ id: string; registrationId: string; name: string }> }>(`/api/tournaments/${tournamentId}/roster`, { method: 'GET' }).catch(() => ({ registrations: [], members: [] })),
       ]);
-
-      // If no registrations found from direct query, reconstruct from team members
-      let finalRegData = regData;
-      if (regData.length === 0) {
-        // Reconstruct registrations from team members
-        const registrationMap = new Map();
-
-        memberData.forEach(member => {
-          if (!registrationMap.has(member.registrationId)) {
-            registrationMap.set(member.registrationId, {
-              id: member.registrationId,
-              tournamentId: tournamentId,
-              teamName: '',
-              participants: [],
-              status: 'approved' as const,
-              paymentStatus: 'paid' as const,
-              createdAt: '',
-              updatedAt: '',
-            });
-          }
-
-          const reg = registrationMap.get(member.registrationId);
-          reg.participants.push(member.name);
-
-          // Set team name from leader
-          if (member.role === 'leader' && !reg.teamName) {
-            reg.teamName = member.name.replace(/[（(]领队[）)]/g, '').trim();
-          }
-        });
-
-        finalRegData = Array.from(registrationMap.values());
-
-        // If still no registrations found, try the old tournament ID for backward compatibility
-        if (finalRegData.length === 0 && tournamentId === '5zrkihweutfv72k') {
-          const oldRegData = await listRegistrationsByTournament('ada-2026-fastdebate');
-          finalRegData = oldRegData;
-        }
+      if (revision !== loadRevision.current) return;
+      for (const r of publicRoster.registrations) {
+        if (!regData.some(item => item.id === r.id)) regData.push({ ...r, tournamentId, participants: [], status: 'approved', paymentStatus: 'pending', createdAt: '', updatedAt: '' });
       }
+      for (const m of publicRoster.members) {
+        if (!memberData.some(item => item.id === m.id)) memberData.push({ ...m, tournamentId, role: 'member', createdAt: '', updatedAt: '' });
+      }
+      setTournament(data);
+      const circuitMatches = new Map(
+        (circuit?.rounds.flatMap((round) => round.matches) || []).map((match) => [match.id, match])
+      );
+      const visibleMatches = matchData.map((match) => ({
+        ...match,
+        result: circuitMatches.get(match.id)?.result || match.result,
+      }));
 
+      const finalRegData = regData.filter(registration => registration.status === 'approved');
+      const visibleTeamIds = new Set([
+        ...finalRegData.map((registration) => registration.id),
+        ...visibleMatches.flatMap((match) => [match.sideAId, match.sideBId]),
+      ]);
       setRegistrations(finalRegData);
-      setMatches(matchData);
-      setTeamMembers(memberData);
-      setJudges(judgeData);
+      setMatches(visibleMatches);
+      setTeamMembers(memberData.filter((member) => visibleTeamIds.has(member.registrationId)));
+      const assigned = new Set(visibleMatches.flatMap(m => [...m.judgeIds, m.chairmanId]));
+      setJudges(judgeData.filter(j => assigned.has(j.id) || (j.tournamentId === tournamentId && j.status === 'approved')));
     } catch (error) {
       console.error('Error loading tournament:', error);
     } finally {
-      setLoading(false);
+      if (revision === loadRevision.current) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!id) return;
+    setLoading(true);
+    setTournament(null);
+    setMatches([]);
+
+    setDialogMatchId(null);
+    let disposed = false;
+    const stops: Array<() => void> = [];
+    const refresh = () => { if (!disposed) void loadTournament(id); };
+    refresh();
+    for (const collection of ['matches', 'judge_scores', 'judges', 'team_members', 'registrations']) {
+      pb.collection(collection).subscribe('*', refresh)
+        .then(stop => { if (disposed) stop(); else stops.push(stop); })
+        .catch(error => console.error('赛事实时更新连接失败', error));
+    }
+    const interval = window.setInterval(refresh, 15000);
+    return () => { disposed = true; ++loadRevision.current; stops.forEach(stop => stop()); window.clearInterval(interval); };
+  }, [id, loadTournament]);
+  const registrationOpen = useMemo(() => {
+    if (!tournament || ['active', 'completed', 'closed'].includes(tournament.status)) return false;
+    if (!tournament.registrationDeadline) return true;
+    const deadline = new Date(tournament.registrationDeadline).getTime();
+    return Number.isNaN(deadline) || deadline >= Date.now();
+  }, [tournament]);
+
+  const getStatusLabel = (status: string) => {
+    switch (status) {
+      case 'upcoming': return '即将开始';
+      case 'active': return '进行中';
+      case 'completed': return '已结束';
+      case 'registration_open': return '报名中';
+      default: return status;
+    }
+  };
+
+  const getStatusColor = (status: string): 'success' | 'primary' | 'warning' | 'default' => {
+    switch (status) {
+      case 'active': return 'success';
+      case 'upcoming': return 'primary';
+      case 'registration_open': return 'warning';
+      default: return 'default';
     }
   };
 
@@ -139,459 +181,223 @@ const TournamentDetail = () => {
 
   return (
     <Container maxWidth="lg" sx={{ py: 4 }}>
-      <Paper sx={{ p: 4 }}>
-        <Box sx={{ mb: 3 }}>
-          <Typography variant="h3" gutterBottom>
-            {tournament.name || tournament.title}
-          </Typography>
-          <Chip label={tournament.type} sx={{ mr: 1 }} />
-          <Chip label={tournament.status} color="primary" />
+      <Paper elevation={0} sx={{ p: { xs: 2, md: 3.5 }, border: '1px solid #e7ebe8', borderRadius: 3 }}>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 2, pb: 3, mb: 1 }}>
+          <Box sx={{ flex: '1 1 400px' }}><Typography variant="h4" sx={{ fontWeight: 600, lineHeight: 1.4, mb: 1.5 }}>{tournament.name || tournament.title}</Typography>
+            <Stack direction="row" spacing={1}>{tournament.type && <Chip size="small" variant="outlined" label={tournament.type} />}<Chip size="small" label={getStatusLabel(tournament.status)} color={getStatusColor(tournament.status)} /></Stack>
+          </Box>
+          <Box sx={{ width: { xs: '100%', sm: 220 } }}><Button fullWidth size="large" variant="contained" disabled={!registrationOpen} onClick={() => navigate(`/tournaments/${tournament.id}/register`)} sx={{ py: 1.1, borderRadius: 2, fontSize: 14, boxShadow: 'none', bgcolor: '#142d23', '&:hover': { bgcolor: '#234c3b' } }}>{registrationOpen ? '立即报名参赛  →' : '报名已关闭'}</Button><Typography variant="caption" color="text.secondary" display="block" textAlign="center" sx={{ mt: 1 }}>填写报名资料，加入本届赛事</Typography></Box>
         </Box>
 
-        <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 4 }}>
+        <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 1 }}>
           <Tabs
             value={tabValue}
             onChange={(_, newValue) => setTabValue(newValue)}
             aria-label="tournament information tabs"
-            centered
+            variant="scrollable"
+            scrollButtons="auto"
             sx={{
               '& .MuiTab-root': {
-                minWidth: 150,
+                minWidth: 100,
                 fontSize: '0.9rem',
                 fontWeight: 500,
               }
             }}
           >
             <Tab label="赛事信息" />
-            <Tab label="队伍信息" />
+            <Tab label={tournament.playersPerTeam === 1 ? "选手信息" : "队伍信息"} />
             <Tab label="评委信息" />
             <Tab label="比赛对阵" />
           </Tabs>
         </Box>
 
+        {/* Tab 0: Tournament Info (dynamic from PocketBase) */}
         <TabPanel value={tabValue} index={0}>
-          <Typography variant="h4" sx={{ fontWeight: 'bold', mb: 4, textAlign: 'center' }}>
-            赛事详细信息
+          <Typography variant="h4" sx={{ fontWeight: 600, mb: 2, textAlign: 'left' }}>
+            赛事概览
           </Typography>
 
-          <Box sx={{ mb: 3 }}>
-            <Chip label="报名开启" color="success" sx={{ mb: 2 }} />
-            <Typography variant="h4" sx={{ fontWeight: 'bold', mb: 1 }}>
-              ADA线上辩论全国赛 - 2026
-            </Typography>
-
-            <Typography variant="h3" sx={{ fontWeight: 'bold', mb: 3 }}>
-              ADA线上辩论全国赛 - 速思锐辩
-            </Typography>
-
-            <Typography variant="body1" sx={{ mb: 3, fontStyle: 'italic' }}>
-              In ADA's narrative, let curiosity endorse.
-            </Typography>
-
-            <Divider sx={{ my: 3 }} />
-
-            <Typography variant="h5" sx={{ fontWeight: 'bold', mb: 2 }}>
-              PART01 - 简介
-            </Typography>
-
-
-            <Typography variant="body1" paragraph sx={{ mb: 2 }}>
-              欢迎来到 2026年ADA 全国线上辩论赛！
-            </Typography>
-            <Typography variant="body1" paragraph>
-              作为 ADA 的第三届年度赛事，ADA 依旧坚持为辩手打造一个纯粹的辩论平台。
-            </Typography>
-            <Typography variant="body1" paragraph>
-              本届赛事将于 1 月 24 日开启，所有赛程将在两个周末内完成。以20分钟的快速备赛机制聚焦辩论的核心要义，在每日多场的紧凑对决中，让思考在有限时间里抵达更远的地方。
-            </Typography>
-            <Typography variant="body1" paragraph>
-              辩题横跨科技与法律，触及政策与未来，也延伸至哲学与价值本身。
-            </Typography>
-            <Typography variant="body1" paragraph>
-              诚挚邀请您再次与全国的思辨者汇聚。
-            </Typography>
-
-            <Divider sx={{ my: 3 }} />
-
-            <Typography variant="h5" sx={{ fontWeight: 'bold', mb: 2 }}>
-              PART02 - 赛事信息
-            </Typography>
-
-
-            <Box sx={{ mb: 2 }}>
-              <Typography variant="body1"><strong>赛事名称:</strong> ADA线上辩论全国赛2026 - 速思锐辩</Typography>
-              <Typography variant="body1"><strong>其他名称：</strong>ADA寒假即兴辩论赛-2026</Typography>
-              <Typography variant="body1"><strong>赛事语⾔:</strong> 中⽂</Typography>
-              <Typography variant="body1"><strong>赛事规模:</strong> 8+支队伍</Typography>
-              <Typography variant="body1"><strong>队伍人数：</strong>4-12人/队</Typography>
-              <Typography variant="body1"><strong>参赛要求：</strong>无限制级</Typography>
-            </Box>
-
-            <Divider sx={{ my: 3 }} />
-
-            <Typography variant="h5" sx={{ fontWeight: 'bold', mb: 2 }}>
-              PART03 - 报名信息
-            </Typography>
-
-
-            <Box sx={{ mb: 2 }}>
-              <Typography variant="body1" sx={{ mb: 1 }}>
-                <strong>报名链接：</strong>
-                <a href="https://wj.qq.com/s2/25118307/7bdc/" target="_blank" rel="noopener noreferrer">
-                  https://wj.qq.com/s2/25118307/7bdc/
-                </a>
+          <Stack spacing={3}>
+            {tournament.description && (
+              <Box>
+                <Typography variant="h6" sx={{ fontWeight: 'bold', mb: 1 }}>赛事简介</Typography>
+                <Typography variant="body1" sx={{ whiteSpace: 'pre-wrap' }}>
+                  {tournament.description}
               </Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}><strong>普通报名：</strong>80元/队+100元保证金/队</Typography>
-              <Typography variant="body1" sx={{ mb: 2 }}><strong>队伍要求：</strong>每队需有⼀名队员和⾄少⼀名随评，若无随评主办方可代请。</Typography>
-
-              <Typography variant="body1" sx={{ fontWeight: 'bold', mb: 1 }}>随队评委要求履历要求以及义务：</Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}>1. 评赛经验：担任过⽹辩赛、地区赛评委，具有丰富评赛经验。</Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}>2. 比赛经验：下列任一条件的履历五条及以上，且至少三条履历携带一场佳辩：</Typography>
-              <Box sx={{ ml: 2, mb: 2 }}>
-                <Typography variant="body1">a.省级实体赛8队冠亚，以此类推。</Typography>
-                <Typography variant="body1">b.新国辩，世界杯，世锦赛上赛。</Typography>
-                <Typography variant="body1">c.网辩赛1/8履历。</Typography>
-                <Typography variant="body1">d.市级地区赛冠亚、省级赛事四强。</Typography>
               </Box>
-              <Typography variant="body1" sx={{ mb: 1 }}>随评义务场次为n+1场，若需代请评委费用为50元一位一场。</Typography>
-              <Typography variant="body1" sx={{ fontStyle: 'italic' }}>
-                注：本赛设有申诉机制。队伍需完整阅读《赛事章程》和《队伍须知》，随评需完整阅读《评委须知》。
-              </Typography>
+            )}
+
+            <Divider />
+
+            <Box>
+              <Typography variant="h6" sx={{ fontWeight: 'bold', mb: 2 }}>赛事信息</Typography>
+              <Grid container spacing={2}>
+                <Grid item xs={12} sm={6}>
+                  <Typography variant="body1"><strong>赛事名称:</strong> {tournament.name || tournament.title}</Typography>
+                </Grid>
+                {tournament.type && (
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="body1"><strong>赛事类型:</strong> {tournament.type}</Typography>
+                  </Grid>
+                )}
+                {tournament.organizer && (
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="body1"><strong>主办方:</strong> {tournament.organizer}</Typography>
+                  </Grid>
+                )}
+                {tournament.location && (
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="body1"><strong>地点:</strong> {tournament.location}</Typography>
+                  </Grid>
+                )}
+                {tournament.startDate && (
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="body1"><strong>开始时间:</strong> {new Date(tournament.startDate).toLocaleDateString('zh-CN')}</Typography>
+                  </Grid>
+                )}
+                {tournament.endDate && (
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="body1"><strong>结束时间:</strong> {new Date(tournament.endDate).toLocaleDateString('zh-CN')}</Typography>
+                  </Grid>
+                )}
+                {tournament.registrationDeadline && (
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="body1"><strong>报名截止:</strong> {new Date(tournament.registrationDeadline).toLocaleDateString('zh-CN')}</Typography>
+                  </Grid>
+                )}
+                {tournament.totalTeams ? (
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="body1"><strong>赛事规模:</strong> {tournament.totalTeams} {tournament.playersPerTeam === 1 ? '位选手' : '支队伍'}</Typography>
+                  </Grid>
+                ) : null}
+                {tournament.playersPerTeam ? (
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="body1"><strong>每场上场人数:</strong> {tournament.playersPerTeam} 人/队</Typography>
+                  </Grid>
+                ) : null}
+                {tournament.price !== undefined && tournament.price > 0 && (
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="body1"><strong>报名费用:</strong> ¥{tournament.price}</Typography>
+                  </Grid>
+                )}
+              </Grid>
             </Box>
 
-            <Divider sx={{ my: 3 }} />
-
-            <Typography variant="h5" sx={{ fontWeight: 'bold', mb: 2 }}>
-              PART04 - 奖金设置
-            </Typography>
-
-            <Box sx={{ mb: 2 }}>
-              <Typography variant="body1">🏆 <strong>冠军队伍：</strong>800 元奖⾦+电子证书</Typography>
-              <Typography variant="body1">🥈 <strong>亚军队伍：</strong>500 元奖⾦+电子证书</Typography>
-              <Typography variant="body1">⭐ <strong>全程佳辩：</strong>200元奖金+电子证书</Typography>
+            {tournament.award && (
+              <>
+                <Divider />
+                <Box>
+                  <Typography variant="h6" sx={{ fontWeight: 'bold', mb: 1 }}>赛果与奖项</Typography>
+                  <Typography variant="body1" sx={{ whiteSpace: 'pre-wrap' }}>{tournament.award}</Typography>
             </Box>
+              </>
+            )}
 
-            <Divider sx={{ my: 3 }} />
+            {tournament.bestSpeakerStats?.length ? (
+              <>
+                <Divider />
+                <Box>
+                  <Typography variant="h6" sx={{ fontWeight: 'bold', mb: 1 }}>最佳辩手票数统计</Typography>
+                  <Table size="small">
+                    <TableHead>
+                      <TableRow>
+                        <TableCell>排名</TableCell>
+                        <TableCell>选手</TableCell>
+                        <TableCell>统计</TableCell>
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
+                      {tournament.bestSpeakerStats.map((speaker) => (
+                        <TableRow key={`${speaker.rank}-${speaker.name}`}>
+                          <TableCell>{speaker.rank}</TableCell>
+                          <TableCell>{speaker.name}</TableCell>
+                          <TableCell>{speaker.awards}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </Box>
+              </>
+            ) : null}
 
-            <Typography variant="h5" sx={{ fontWeight: 'bold', mb: 2 }}>
-              PART05 - 赛事赛程
-            </Typography>
-
-            <Box sx={{ mb: 2 }}>
-              <Typography variant="body1">📅 <strong>1 月 10 日：</strong>辩题库公式</Typography>
-              <Typography variant="body1">📝 <strong>1 月 21 日：</strong>比赛报名截⽌</Typography>
-              <Typography variant="body1">🎉 <strong>1 月 22 日：</strong>开幕式：对阵公布，队伍巡礼，评委巡礼</Typography>
-              <Typography variant="body1">🏁 <strong>1 月 24 日：</strong>比赛开启</Typography>
-              <Typography variant="body1">⚡ <strong>1 月 25 日 - 31日：</strong>比赛进⾏（预计）</Typography>
-              <Typography variant="body1">🎊 <strong>2 月 8 月：</strong>闭幕式</Typography>
+            {tournament.participationRequirements && (
+              <>
+                <Divider />
+                <Box>
+                  <Typography variant="h6" sx={{ fontWeight: 'bold', mb: 1 }}>参赛要求</Typography>
+                  <Typography variant="body1" sx={{ whiteSpace: 'pre-wrap' }}>{tournament.participationRequirements}</Typography>
             </Box>
+              </>
+            )}
 
-            <Divider sx={{ my: 3 }} />
-
-            <Typography variant="h5" sx={{ fontWeight: 'bold', mb: 2 }}>
-              PART06 - 赛事赛制
-            </Typography>
-
-
-            <Box sx={{ mb: 2 }}>
-              <Typography variant="body1" sx={{ mb: 1 }}><strong>20分00秒：</strong>辩题公布，备赛时间</Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}><strong>2分00秒：</strong> 正方一辩立论陈词</Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}><strong>1分30秒：</strong>反方四辩质询正方一辩（单边计时）</Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}><strong>2分00秒：</strong>反方一辩立论陈词</Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}><strong>1分30 秒：</strong>正方四辩质询反方一辩（单边计时）</Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}><strong>1分30秒：</strong>正方二辩申论</Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}><strong>1分30秒：</strong>反方二辩申论</Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}><strong>1分30秒：</strong>正方二辩与反方二辩对辩</Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}><strong>2分00秒：</strong>正方三辩盘问（单边计时）</Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}><strong>2分00秒：</strong>反方三辩盘问（单边计时）</Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}><strong>1分30 秒：</strong>正方三辩盘问小结</Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}><strong>1分30秒：</strong>反方三辩盘问小结</Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}><strong>各4分00秒：</strong>自由辩论环节</Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}><strong>3分00秒：</strong>反方四辩总结陈词</Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}><strong>3分00秒：</strong>正方四辩总结陈词</Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}><strong>4分00秒：</strong>数据检验环节(如有)</Typography>
+            {tournament.contact && (
+              <>
+                <Divider />
+                <Box>
+                  <Typography variant="h6" sx={{ fontWeight: 'bold', mb: 1 }}>联系方式</Typography>
+                  <Typography variant="body1">{tournament.contact}</Typography>
             </Box>
+              </>
+            )}
 
-            <Divider sx={{ my: 3 }} />
-
-            <Typography variant="h5" sx={{ fontWeight: 'bold', mb: 2 }}>
-              PART07 - 其他信息
-            </Typography>
-
-
-            <Box sx={{ mb: 2 }}>
-              <Typography variant="body1" sx={{ mb: 1 }}>
-                <strong>队伍报名:</strong> <a href="https://wj.qq.com/s2/25118307/7bdc/" target="_blank" rel="noopener noreferrer">https://wj.qq.com/s2/25118307/7bdc/</a>
-              </Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}>
-                <strong>评委报名:</strong> <a href="https://wj.qq.com/s2/25118581/a632/" target="_blank" rel="noopener noreferrer">https://wj.qq.com/s2/25118581/a632/</a>
-              </Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}>
-                <strong>主席报名:</strong> <a href="https://wj.qq.com/s2/25118641/5db6/" target="_blank" rel="noopener noreferrer">https://wj.qq.com/s2/25118641/5db6/</a>
-              </Typography>
-              <Typography variant="body1" sx={{ mb: 1 }}>
-                <strong>赛事咨询群:</strong> 二维码于ArcX Academy公众号输入栏目。
-              </Typography>
-              <Typography variant="body1">
-                <strong>赛事文件:</strong> 《赛事章程》、《队伍需知》和《评委需知》于ArcX Academy公众号主页
-              </Typography>
-            </Box>
-
-            <Typography variant="body2" sx={{ mt: 3, fontStyle: 'italic', textAlign: 'center' }}>
-              END.
-            </Typography>
-          </Box>
-
-          {tournament.scoringConfig?.length ? (
-            <>
-              <Divider sx={{ my: 3 }} />
-              <Typography variant="h5" gutterBottom>
-                评分维度（主办方设定）
-              </Typography>
-              <Stack spacing={1} sx={{ mb: 3 }}>
-                {tournament.scoringConfig.map((d) => (
-                  <Typography key={d.key} variant="body2" color="text.secondary">
-                    {d.label}：满分 {d.max}{d.weight ? `，权重 ${d.weight}` : ''} 分
-                  </Typography>
-                ))}
-              </Stack>
-            </>
-          ) : null}
+          </Stack>
         </TabPanel>
 
         <TabPanel value={tabValue} index={1}>
-          <Typography variant="h4" sx={{ fontWeight: 'bold', mb: 4, textAlign: 'center' }}>
-            参赛队伍信息
-          </Typography>
-
-          {registrations.length === 0 ? (
-            <Typography color="text.secondary">暂无报名信息</Typography>
-          ) : (
-            <Stack spacing={3}>
-              {registrations.map((reg) => {
-                const teamMembersList = teamMembers.filter(m => m.registrationId === reg.id);
-                const leader = teamMembersList.find(m => m.role === 'leader');
-                const accompanyingJudge = teamMembersList.find(m => m.role === 'accompanying_judge');
-                const regularMembers = teamMembersList.filter(m => m.role === 'member');
-
-                return (
-                  <Paper key={reg.id} variant="outlined" sx={{ p: 3 }}>
-                    <Box sx={{ mb: 2 }}>
-                      <Typography variant="h6" sx={{ fontWeight: 600, mb: 1 }}>
-                        {reg.teamName}
-                      </Typography>
-                    </Box>
-
-                    {leader && (
-                      <Box sx={{ mb: 2 }}>
-                        <Typography variant="subtitle2" sx={{ fontWeight: 600, color: 'primary.main', mb: 1 }}>
-                          领队
-                        </Typography>
-                        <Paper variant="outlined" sx={{ p: 2, bgcolor: 'grey.50' }}>
-                          <Typography variant="body1" sx={{ fontWeight: 500 }}>
-                            {leader.name}
-                          </Typography>
-                          <Typography variant="body2" color="text.secondary">
-                            {leader.school && `学校：${leader.school}`}
-                            {leader.year && ` ｜ ${leader.year}`}
-                          </Typography>
-                        </Paper>
-                      </Box>
-                    )}
-
-                    {regularMembers.length > 0 && (
-                      <Box sx={{ mb: 2 }}>
-                        <Typography variant="subtitle2" sx={{ fontWeight: 600, color: 'secondary.main', mb: 1 }}>
-                          队员 ({regularMembers.length}人)
-                        </Typography>
-                        <Grid container spacing={2}>
-                          {regularMembers.map((member) => (
-                            <Grid item xs={12} sm={6} md={4} key={member.id}>
-                              <Paper variant="outlined" sx={{ p: 2 }}>
-                                <Typography variant="body1" sx={{ fontWeight: 500 }}>
-                                  {member.name}
-                                </Typography>
-                                <Typography variant="body2" color="text.secondary">
-                                  {member.school && `学校：${member.school}`}
-                                  {member.year && ` ｜ ${member.year}`}
-                                </Typography>
-                              </Paper>
-                            </Grid>
-                          ))}
-                        </Grid>
-                      </Box>
-                    )}
-
-                    {accompanyingJudge && (
-                      <Box sx={{ mb: 2 }}>
-                        <Typography variant="subtitle2" sx={{ fontWeight: 600, color: 'info.main', mb: 1 }}>
-                          随队评委
-                        </Typography>
-                        <Paper variant="outlined" sx={{ p: 2, bgcolor: 'info.50' }}>
-                          <Typography variant="body1" sx={{ fontWeight: 500 }}>
-                            {accompanyingJudge.name}
-                          </Typography>
-                          <Typography variant="body2" color="text.secondary">
-                            {accompanyingJudge.school && `学校：${accompanyingJudge.school}`}
-                            {accompanyingJudge.year && ` ｜ ${accompanyingJudge.year}`}
-                          </Typography>
-                          {accompanyingJudge.experience && (
-                            <Box sx={{ mt: 1 }}>
-                              <Typography variant="body2" sx={{ fontWeight: 500, mb: 0.5 }}>
-                                裁判履历：
-                              </Typography>
-                              <Typography variant="body2" color="text.secondary" sx={{ fontSize: '0.875rem' }}>
-                                {accompanyingJudge.experience}
-                              </Typography>
-                            </Box>
-                          )}
-                        </Paper>
-                      </Box>
-                    )}
-                  </Paper>
-                );
-              })}
-            </Stack>
-          )}
+          <TournamentParticipants registrations={registrations} members={teamMembers} individual={tournament.playersPerTeam === 1} />
         </TabPanel>
 
         <TabPanel value={tabValue} index={2}>
-          <Typography variant="h4" sx={{ fontWeight: 'bold', mb: 4, textAlign: 'center' }}>
-            随队评委信息
-          </Typography>
-
-          {teamMembers.filter(m => m.role === 'accompanying_judge').length === 0 ? (
-            <Typography color="text.secondary">暂无随队评委信息</Typography>
-          ) : (
-            <Grid container spacing={2}>
-              {teamMembers.filter(m => m.role === 'accompanying_judge').map((judge) => (
-                <Grid item xs={12} md={6} key={judge.id}>
-                  <Paper variant="outlined" sx={{ p: 3 }}>
-                    <Typography variant="h6" sx={{ fontWeight: 600, mb: 2 }}>
-                      {judge.name}
-                    </Typography>
-                    <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                      {judge.school && `学校：${judge.school}`}
-                      {judge.year && ` ｜ ${judge.year}`}
-                    </Typography>
-                    <Typography variant="body2" sx={{ fontWeight: 500, mb: 1 }}>
-                      所属队伍：{judge.teamName || registrations.find(r => r.id === judge.registrationId)?.teamName || '未知'}
-                    </Typography>
-                    {judge.experience && (
-                      <Box sx={{ mt: 2 }}>
-                        <Typography variant="body2" sx={{ fontWeight: 500, mb: 1 }}>
-                          裁判履历：
-                        </Typography>
-                        <Typography variant="body2" color="text.secondary" sx={{ fontSize: '0.875rem', lineHeight: 1.4 }}>
-                          {judge.experience}
-                        </Typography>
-                      </Box>
-                    )}
-                  </Paper>
-                </Grid>
-              ))}
-            </Grid>
-          )}
+          <Typography variant="h5" sx={{ mb: 2 }}>评审阵容</Typography>
+          {judges.length === 0 ? <Typography color="text.secondary">评委名单待公布</Typography> : <Grid container spacing={2}>
+            {judges.map(judge => <Grid item xs={12} sm={6} md={4} key={judge.id}>
+              <Paper variant="outlined" sx={{ p: 2.5 }}><Typography variant="subtitle2">{judge.fullName}</Typography><Typography variant="caption" color="text.secondary">{judge.judgeTypes?.join(' · ') || '赛事评委'}</Typography></Paper>
+            </Grid>)}
+          </Grid>}
         </TabPanel>
 
+        {/* Tab 3: Matches */}
         <TabPanel value={tabValue} index={3}>
-          <Typography variant="h4" sx={{ fontWeight: 'bold', mb: 4, textAlign: 'center' }}>
+          <Typography variant="h4" sx={{ fontWeight: 600, mb: 2, textAlign: 'left' }}>
             比赛对阵
           </Typography>
 
           {matches.length === 0 ? (
             <Typography color="text.secondary">暂未排出对阵</Typography>
           ) : (
-            <Grid container spacing={2}>
-              {matches.map((m) => (
-                <Grid item xs={12} md={6} key={m.id}>
-                  <Paper variant="outlined" sx={{ p: 2 }}>
-                    <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 1 }}>
-                      {m.round || '未命名轮次'} {m.topicId ? `｜${m.topicId}` : '｜未设置辩题'}
-                    </Typography>
-
-                    {m.room && (
-                      <Typography variant="body2" sx={{ mb: 1, color: 'text.secondary' }}>
-                        <strong>房间：</strong>{m.room}
-                      </Typography>
-                    )}
-
-                    {m.scheduledAt && (
-                      <Typography variant="body2" sx={{ mb: 1, color: 'text.secondary' }}>
-                        <strong>时间：</strong>{new Date(m.scheduledAt).toLocaleString('zh-CN')}
-                      </Typography>
-                    )}
-
-                    <Typography variant="body2" sx={{ mb: 0.5 }}>
-                      <strong>正方：</strong>{registrations.find(r => r.id === m.sideAId)?.teamName || m.sideAId || '待定'}
-                    </Typography>
-                    {m.sideACompetingMembers && m.sideACompetingMembers.length > 0 ? (
-                      <Box sx={{ ml: 2 }}>
-                        {m.sideACompetingMembers.map((member, index) => (
-                          <Typography key={index} variant="body2" sx={{ color: 'text.secondary', fontSize: '0.875rem' }}>
-                            {index === 0 ? '一辩' : index === 1 ? '二辩' : index === 2 ? '三辩' : '四辩'}：{member}
-                          </Typography>
-                        ))}
-                      </Box>
-                    ) : null}
-
-                    <Typography variant="body2" sx={{ mt: 1, mb: 0.5 }}>
-                      <strong>反方：</strong>{registrations.find(r => r.id === m.sideBId)?.teamName || m.sideBId || '待定'}
-                    </Typography>
-                    {m.sideBCompetingMembers && m.sideBCompetingMembers.length > 0 ? (
-                      <Box sx={{ ml: 2 }}>
-                        {m.sideBCompetingMembers.map((member, index) => (
-                          <Typography key={index} variant="body2" sx={{ color: 'text.secondary', fontSize: '0.875rem' }}>
-                            {index === 0 ? '一辩' : index === 1 ? '二辩' : index === 2 ? '三辩' : '四辩'}：{member}
-                          </Typography>
-                        ))}
-                      </Box>
-                    ) : null}
-
-                    <Typography variant="body2" sx={{ mt: 1 }}>
-                      <strong>评委：</strong>{m.judgeIds?.length ? m.judgeIds.map(judgeId => judges.find(j => j.id === judgeId)?.fullName || judgeId).join('、') : '待分配'}
-                    </Typography>
-
-                    {m.result && (
-                      <Typography variant="body2" color="primary.main" sx={{ mt: 1, fontWeight: 600 }}>
-                        结果：{m.result}
-                      </Typography>
-                    )}
-
-                    {/* Toggle Match Detail Button */}
-                    <Box sx={{ mt: 2, pt: 1, borderTop: '1px solid', borderColor: 'divider' }}>
-                      <Typography
-                        variant="body2"
-                        color="primary"
-                        sx={{ cursor: 'pointer', fontWeight: 500 }}
-                        onClick={() => setSelectedMatchId(selectedMatchId === m.id ? null : m.id)}
-                      >
-                        {selectedMatchId === m.id ? '收起详情 ▲' : '查看详情（签到/评分）▼'}
-                      </Typography>
-                    </Box>
-
-                    {/* Expanded Match Detail Panel */}
-                    {selectedMatchId === m.id && (
-                      <Box sx={{ mt: 2 }}>
-                        <MatchDetailPanel
-                          match={m}
-                          tournamentId={id || ''}
-                          sideAMembers={teamMembers.filter(tm => tm.registrationId === m.sideAId)}
-                          sideBMembers={teamMembers.filter(tm => tm.registrationId === m.sideBId)}
-                          judges={judges.filter(j => m.judgeIds?.includes(j.id))}
-                          sideATeamName={registrations.find(r => r.id === m.sideAId)?.teamName || '正方'}
-                          sideBTeamName={registrations.find(r => r.id === m.sideBId)?.teamName || '反方'}
-                          sideATeamId={m.sideAId}
-                          sideBTeamId={m.sideBId}
-                          isOrganizer={true}
-                        />
-                      </Box>
-                    )}
-
-                  </Paper>
-                </Grid>
-              ))}
-            </Grid>
+            <>
+              <CircuitDiagram
+                matches={matches}
+                teamName={teamName}
+                onMatchClick={(match) => setDialogMatchId(match.id)}
+              />
+              <Dialog
+                open={Boolean(dialogMatch)}
+                onClose={() => setDialogMatchId(null)}
+                maxWidth="sm"
+                fullWidth
+              >
+                <DialogTitle sx={{ fontWeight: 700 }}>
+                  {dialogMatch?.sourceMatchCode ? `${dialogMatch.sourceMatchCode} ｜ ` : ''}场次详情
+                </DialogTitle>
+                <DialogContent>
+                  {dialogMatch && (
+                    <MatchDetailPanel
+                      match={dialogMatch}
+                      tournamentId={id || ''}
+                      sideAMembers={teamMembers.filter((member) => member.registrationId === dialogMatch.sideAId)}
+                      sideBMembers={teamMembers.filter((member) => member.registrationId === dialogMatch.sideBId)}
+                      judges={judges.filter((judge) => dialogMatch.judgeIds?.includes(judge.id) || dialogMatch.chairmanId === judge.id)}
+                      sideATeamName={teamName(dialogMatch.sideAId)}
+                      sideBTeamName={teamName(dialogMatch.sideBId)}
+                    />
+                  )}
+                </DialogContent>
+                <DialogActions>
+                  <Button onClick={() => setDialogMatchId(null)}>关闭</Button>
+                </DialogActions>
+              </Dialog>
+            </>
           )}
         </TabPanel>
       </Paper>

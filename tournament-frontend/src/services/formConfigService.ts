@@ -1,4 +1,5 @@
 import pb from './pocketbase';
+import type { RecordModel } from 'pocketbase';
 
 export type FormFieldType =
   | 'text'
@@ -38,12 +39,24 @@ export interface TeamMemberRole {
   maxCount?: number;
 }
 
+/** Columns collected for each team member on the public registration form (微信式报名). */
+export interface MemberInfoField {
+  id: string;
+  label: string;
+  type: 'text' | 'phone' | 'email' | 'textarea';
+  required: boolean;
+  placeholder?: string;
+  order: number;
+}
+
 export interface FormConfig {
   id: string;
   tournamentId: string;
   title: string;
   description?: string;
   fields: FormField[];
+  /** Per-member questions (school, 微信, etc.) shown on the registration link. */
+  memberInfoFields: MemberInfoField[];
   teamMemberRoles: TeamMemberRole[];
   minTeamMembers: number;
   maxTeamMembers: number;
@@ -56,7 +69,7 @@ export interface FormConfig {
 const defaultFormConfig: FormConfig = {
   id: 'default',
   tournamentId: 'default',
-  title: 'ADA线上辩论全国赛 - 2026 报名表',
+  title: '赛事报名表',
   description: '请按照指定格式填写团队信息和成员信息',
   fields: [
     {
@@ -70,14 +83,6 @@ const defaultFormConfig: FormConfig = {
       order: 1,
     },
     {
-      id: 'category',
-      type: 'select',
-      label: '参赛组别',
-      required: true,
-      options: ['公开组', '高校组', '中学组'],
-      order: 2,
-    },
-    {
       id: 'team_members',
       type: 'team_members',
       label: '队员信息（按格式填写）',
@@ -85,7 +90,7 @@ const defaultFormConfig: FormConfig = {
       helpText: '格式：姓名,学校,年级,联系方式,经验描述（如有）。例如：张三,清华大学,2023级,13800138000,辩论经验丰富',
       minTeamMembers: 4,
       maxTeamMembers: 12,
-      order: 3,
+      order: 2,
     },
     {
       id: 'judge_selection',
@@ -94,7 +99,7 @@ const defaultFormConfig: FormConfig = {
       required: false,
       helpText: '如果队伍中有成员担任评委，请提供其详细信息和比赛经验',
       allowJudgeSelection: true,
-      order: 4,
+      order: 3,
     },
     {
       id: 'contact_name',
@@ -102,7 +107,7 @@ const defaultFormConfig: FormConfig = {
       label: '领队姓名',
       required: true,
       placeholder: '队伍负责人姓名',
-      order: 5,
+      order: 4,
     },
     {
       id: 'contact_phone',
@@ -110,7 +115,7 @@ const defaultFormConfig: FormConfig = {
       label: '领队联系电话',
       required: true,
       placeholder: '13800138000',
-      order: 6,
+      order: 5,
     },
     {
       id: 'contact_wechat',
@@ -118,15 +123,15 @@ const defaultFormConfig: FormConfig = {
       label: '领队微信号',
       required: true,
       placeholder: '微信号',
-      order: 7,
+      order: 6,
     },
     {
       id: 'school',
       type: 'text',
-      label: '主要学校',
+      label: '领队学校',
       required: true,
-      placeholder: '队伍主要成员所在学校',
-      order: 8,
+      placeholder: '领队所在学校',
+      order: 7,
     },
     {
       id: 'experience',
@@ -135,7 +140,7 @@ const defaultFormConfig: FormConfig = {
       required: false,
       placeholder: '请简要描述团队的参赛经验和成绩',
       maxLength: 1000,
-      order: 9,
+      order: 8,
     },
     {
       id: 'documents',
@@ -144,7 +149,7 @@ const defaultFormConfig: FormConfig = {
       required: false,
       accept: '.jpg,.jpeg,.png',
       helpText: '请上传学生证或身份证照片',
-      order: 10,
+      order: 9,
     },
     {
       id: 'resumes',
@@ -153,7 +158,7 @@ const defaultFormConfig: FormConfig = {
       required: false,
       accept: '.jpg,.jpeg,.png,.pdf',
       helpText: '如果有随评，请上传其履历和评赛经验证明',
-      order: 11,
+      order: 10,
     },
     {
       id: 'additional_notes',
@@ -162,8 +167,15 @@ const defaultFormConfig: FormConfig = {
       required: false,
       placeholder: '其他需要说明的信息',
       maxLength: 500,
-      order: 12,
+      order: 11,
     },
+  ],
+  memberInfoFields: [
+    { id: 'member_name', label: '姓名', type: 'text', required: true, placeholder: '队员姓名', order: 1 },
+    { id: 'member_school', label: '学校', type: 'text', required: false, placeholder: '学校全称', order: 2 },
+    { id: 'member_year', label: '年级', type: 'text', required: false, placeholder: '如 2023级', order: 3 },
+    { id: 'member_wechat', label: '微信号', type: 'text', required: false, placeholder: '选填', order: 4 },
+    { id: 'member_phone', label: '手机', type: 'phone', required: false, placeholder: '选填', order: 5 },
   ],
   teamMemberRoles: [
     {
@@ -193,12 +205,27 @@ const defaultFormConfig: FormConfig = {
   updatedAt: '2025-12-01',
 };
 
-const mapRecord = (record: any): FormConfig => ({
+/** Normalize legacy labels when loading from PocketBase. */
+function normalizeFormFields(fields: FormField[]): FormField[] {
+  return fields
+    .filter((f) => f.id !== 'category')
+    .map((f) => {
+      if (f.id === 'school' && f.label === '主要学校') {
+        return { ...f, label: '领队学校', placeholder: f.placeholder || '领队所在学校' };
+      }
+      return f;
+    });
+}
+
+const mapRecord = (record: RecordModel): FormConfig => ({
   id: record.id || 'default',
   tournamentId: record.tournamentId || 'default',
   title: record.title || '团队报名表',
   description: record.description || '',
-  fields: record.fields || defaultFormConfig.fields,
+  fields: normalizeFormFields(record.fields || defaultFormConfig.fields),
+  memberInfoFields: Array.isArray(record.memberInfoFields)
+    ? record.memberInfoFields
+    : defaultFormConfig.memberInfoFields,
   teamMemberRoles: record.teamMemberRoles || defaultFormConfig.teamMemberRoles,
   minTeamMembers: record.minTeamMembers ?? 4,
   maxTeamMembers: record.maxTeamMembers ?? 12,
@@ -213,7 +240,7 @@ export const getFormConfig = async (tournamentId: string): Promise<FormConfig> =
 
   try {
     const records = await pb.collection('form_configs').getFullList({
-      filter: `tournamentId="${tournamentId}"`,
+      filter: `tournamentId="${tournamentId}"`, sort: '-updated,id',
     });
 
     if (records.length > 0) {
@@ -224,7 +251,7 @@ export const getFormConfig = async (tournamentId: string): Promise<FormConfig> =
     return { ...defaultFormConfig, tournamentId };
   } catch (error) {
     console.error('Error getting form config:', error);
-    return { ...defaultFormConfig, tournamentId };
+    throw new Error('无法读取赛事报名表，请刷新重试');
   }
 };
 
@@ -247,14 +274,7 @@ export const updateFormConfig = async (id: string, config: Partial<FormConfig>):
       return;
     }
 
-    // Try to update first
-    try {
-      await pb.collection('form_configs').update(id, config);
-    } catch (updateError) {
-      // If update fails, try to create the record
-      const { id: _, createdAt, updatedAt, ...createData } = config as any;
-      await pb.collection('form_configs').create({ ...createData, tournamentId: id });
-    }
+    await pb.collection('form_configs').update(id, config);
   } catch (error) {
     console.error('Error updating form config:', error);
     throw new Error('Failed to update form configuration');
@@ -263,7 +283,24 @@ export const updateFormConfig = async (id: string, config: Partial<FormConfig>):
 
 export const getDefaultFormConfig = (): FormConfig => defaultFormConfig;
 
-export const validateFormField = (field: FormField, value: any): string | null => {
+/** Remove spaces/dashes/parens and optional +86 / 86 prefix before validating. */
+export function normalizePhoneInput(raw: string): string {
+  let s = String(raw).trim().replace(/[\s\-–—().・\u00a0]/g, '');
+  if (s.startsWith('+86')) s = s.slice(3);
+  else if (s.startsWith('0086')) s = s.slice(4);
+  else if (/^861[3-9]\d{9}$/.test(s)) s = s.slice(2);
+  return s;
+}
+
+function isValidPhoneInput(raw: string): boolean {
+  const s = normalizePhoneInput(raw);
+  if (!s) return false;
+  if (/^1[3-9]\d{9}$/.test(s)) return true;
+  const digits = s.replace(/\D/g, '');
+  return digits.length >= 7 && digits.length <= 15;
+}
+
+export const validateFormField = (field: FormField, value: string | unknown[] | null | undefined): string | null => {
   if (field.required && (!value || (Array.isArray(value) && value.length === 0))) {
     return `${field.label}不能为空`;
   }
@@ -278,15 +315,14 @@ export const validateFormField = (field: FormField, value: any): string | null =
 
   if (field.type === 'email' && value) {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(value)) {
+    if (!emailRegex.test(String(value))) {
       return '邮箱格式不正确';
     }
   }
 
   if (field.type === 'phone' && value) {
-    const phoneRegex = /^1[3-9]\d{9}$/;
-    if (!phoneRegex.test(value)) {
-      return '手机号格式不正确';
+    if (!isValidPhoneInput(String(value))) {
+      return '电话格式不正确（支持大陆11位手机号，或 7–15 位数字；可含 +86、空格、横线）';
     }
   }
 
@@ -302,6 +338,38 @@ export const validateFormField = (field: FormField, value: any): string | null =
 
   return null;
 };
+
+/**
+ * Field groups in the same order as the public registration page:
+ * standard fields → judge (if enabled) → team_members block.
+ */
+export function getRegistrationFieldGroups(config: FormConfig | null): {
+  standard: FormField[];
+  judge: FormField[];
+  team: FormField[];
+} {
+  if (!config) {
+    return { standard: [], judge: [], team: [] };
+  }
+  const sorted = [...config.fields]
+    .filter((f) => f.id !== 'category')
+    .sort((a, b) => a.order - b.order);
+  return {
+    standard: sorted.filter((f) => f.type !== 'team_members' && f.type !== 'judge_selection'),
+    judge: sorted.filter((f) => f.type === 'judge_selection'),
+    team: sorted.filter((f) => f.type === 'team_members'),
+  };
+}
+
+/** Flat list for preview UI (matches `RegisterTournament` render order). */
+export function getRegistrationFormDisplayFields(config: FormConfig | null): FormField[] {
+  const { standard, judge, team } = getRegistrationFieldGroups(config);
+  if (!config) return [];
+  const out = [...standard];
+  if (config.allowJudgeSelection) out.push(...judge);
+  out.push(...team);
+  return out;
+}
 
 export const validateTeamComposition = (
   members: Array<{ name: string; role: string }>,

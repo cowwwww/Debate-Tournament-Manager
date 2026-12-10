@@ -1,10 +1,15 @@
 {
   "version": 2,
-  "buildCommand": "cd tournament-frontend && npm install && npm run build",
+  "devCommand": "npm --prefix tournament-frontend run dev -- --host 127.0.0.1 --port $PORT",
+  "buildCommand": "npm --prefix tournament-frontend run build",
   "outputDirectory": "tournament-frontend/dist",
-  "installCommand": "cd tournament-frontend && npm install",
+  "installCommand": "npm --prefix tournament-frontend ci",
   "framework": "vite",
   "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/$1"
+    },
     {
       "source": "/(.*)",
       "destination": "/index.html"

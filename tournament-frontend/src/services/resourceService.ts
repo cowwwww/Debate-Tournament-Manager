@@ -1,5 +1,5 @@
 import pb from './pocketbase';
-import { auth } from './authService';
+import type { RecordModel } from 'pocketbase';
 
 export type Resource = {
   id: string;
@@ -16,10 +16,7 @@ export type Resource = {
   updatedAt: string;
 };
 
-const staticResources: Resource[] = [
-];
-
-const mapRecord = (record: any): Resource => ({
+const mapRecord = (record: RecordModel): Resource => ({
   id: record.id,
   title: record.title || record.file || '未命名资源',
   description: record.description || '',
@@ -35,18 +32,7 @@ const mapRecord = (record: any): Resource => ({
 });
 
 export const listResources = async (): Promise<Resource[]> => {
-  try {
-    const records = await pb.collection('resources').getFullList({ sort: '-created' });
-    const mapped = records.map(mapRecord);
-    const merged = [
-      ...staticResources.filter((s) => !mapped.find((m) => m.id === s.id)),
-      ...mapped,
-    ];
-    return merged;
-  } catch (error) {
-    console.error('Error listing resources:', error);
-    return staticResources;
-  }
+  return (await pb.collection('resources').getFullList()).map(mapRecord);
 };
 
 export const createResource = async (input: {
@@ -62,11 +48,7 @@ export const createResource = async (input: {
   fd.append('category', input.category);
   if (input.topic) fd.append('topic', input.topic);
   if (input.file) fd.append('file', input.file);
-  if (auth.getCurrentUser()?.id) fd.append('author', auth.getCurrentUser()!.id);
 
   const record = await pb.collection('resources').create(fd);
   return mapRecord(record);
 };
-
-
-

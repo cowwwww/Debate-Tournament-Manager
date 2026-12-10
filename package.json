@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "name": "ada-debate",
+  "scripts": {
+    "dev": "cd tournament-frontend && npm run dev",
+    "dev:db": "python3 scripts/start_pocketbase.py",
+    "dev:api": "tournament-backend/venv/bin/python -m dotenv -f .env.local run -- vercel dev --listen 3000",
+    "build": "cd tournament-frontend && npm run build",
+    "setup:voices": "python3 -m venv .venv-speech && .venv-speech/bin/pip install -r scripts/speech-requirements.txt"
+  }
+}

@@ -1,3 +1,4 @@
+import { hasAdminAccess } from '../services/accessService';
 import React, { useEffect, useState } from 'react';
 import {
   Container,
@@ -26,17 +27,14 @@ import {
   Search as SearchIcon,
   Add as AddIcon,
   Topic as TopicIcon,
-  Lock as LockIcon,
   Visibility as VisibilityIcon,
 } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
 import { getTopics, type Topic } from '../services/topicService';
-import { useSubscription } from '../hooks/useSubscription';
 import type { SelectChangeEvent } from '@mui/material/Select';
 
 const TopicList = () => {
   const navigate = useNavigate();
-  const { access } = useSubscription();
   const [topics, setTopics] = useState<Topic[]>([]);
   const [selectedTopic, setSelectedTopic] = useState<Topic | null>(null);
   const [openDialog, setOpenDialog] = useState(false);
@@ -103,7 +101,7 @@ const TopicList = () => {
       setTopics(loadedTopics);
     } catch (err) {
       console.error("Error loading topics: ", err);
-      setError('请先登录');
+      setError('加载辩题失败，请稍后重试');
     } finally {
       setLoading(false);
     }
@@ -117,10 +115,6 @@ const TopicList = () => {
   const handleCloseDialog = () => {
     setOpenDialog(false);
     setSelectedTopic(null);
-  };
-
-  const handleSubscriptionUpgrade = () => {
-    navigate('/profile');
   };
 
   const handleSearch = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -205,7 +199,7 @@ const TopicList = () => {
         
         {/* Search Bar */}
         <Box 
-          component="form" 
+          component="form" onSubmit={event => event.preventDefault()}
           sx={{ 
             width: '100%', 
             maxWidth: 600, 
@@ -250,7 +244,7 @@ const TopicList = () => {
 
         {/* Action Buttons */}
         <Box sx={{ display: 'flex', justifyContent: 'center', gap: 2, mt: 2, flexWrap: 'wrap' }}>
-          <Button
+          {hasAdminAccess() && <Button
             variant="contained"
             sx={{ 
               bgcolor: '#ff9800',
@@ -262,7 +256,7 @@ const TopicList = () => {
             startIcon={<AddIcon />}
           >
             添加辩题
-          </Button>
+          </Button>}
         </Box>
       </Box>
 
@@ -353,9 +347,9 @@ const TopicList = () => {
             <Typography color="text.secondary" sx={{ mb: 3 }}>
               尝试调整搜索条件或添加新的辩题
             </Typography>
-            <Button variant="contained" startIcon={<AddIcon />} onClick={() => navigate('/add-topic')}>
+            {hasAdminAccess() && <Button variant="contained" startIcon={<AddIcon />} onClick={() => navigate('/add-topic')}>
               添加辩题
-            </Button>
+            </Button>}
           </Paper>
         ) : (
           <Box 
@@ -517,37 +511,18 @@ const TopicList = () => {
 
               <Divider sx={{ my: 2 }} />
 
-              {/* Solutions Section with Subscription Check */}
+              {/* Topic explanation */}
               <Typography variant="h6" sx={{ fontWeight: 'bold', mb: 2 }}>
                 题解内容
               </Typography>
               
               {selectedTopic.explanation && selectedTopic.explanation.trim() ? (
                 <>
-                  {access.canAccessSolutions ? (
                     <Paper sx={{ p: 2, bgcolor: '#f5f5f5', borderRadius: 2 }}>
                       <Typography variant="body1" sx={{ whiteSpace: 'pre-wrap' }}>
                         {selectedTopic.explanation}
                       </Typography>
                     </Paper>
-                  ) : (
-                    <Paper sx={{ p: 3, bgcolor: '#fff3e0', borderRadius: 2, textAlign: 'center' }}>
-                      <LockIcon sx={{ fontSize: 48, color: 'warning.main', mb: 2 }} />
-                      <Typography variant="h6" sx={{ fontWeight: 'bold', mb: 1 }}>
-                        🔒 题解需要订阅会员
-                      </Typography>
-                      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-                        升级为月度会员或终身会员即可查看完整题解内容
-                      </Typography>
-                      <Button 
-                        variant="contained" 
-                        onClick={handleSubscriptionUpgrade}
-                        sx={{ fontWeight: 'bold' }}
-                      >
-                        立即升级
-                      </Button>
-                    </Paper>
-                  )}
                 </>
               ) : (
                 <Paper sx={{ p: 3, bgcolor: '#f5f5f5', borderRadius: 2, textAlign: 'center' }}>

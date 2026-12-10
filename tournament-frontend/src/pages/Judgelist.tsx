@@ -1,3 +1,5 @@
+import { publicJudgeDirectory } from '../services/judgeService';
+import { hasAdminAccess } from '../services/accessService';
 import React, { useEffect, useState } from 'react';
 import {
   Container,
@@ -18,8 +20,6 @@ import {
   Alert,
   TextField,
   InputAdornment,
-  CircularProgress,
-  Rating,
 } from '@mui/material';
 import {
   Search as SearchIcon,
@@ -30,7 +30,6 @@ import {
 import { useNavigate } from 'react-router-dom';
 import type { SelectChangeEvent } from '@mui/material/Select';
 import pb from '../services/pocketbase';
-import { auth } from '../services/authService';
 
 interface Judge {
   id: string;
@@ -61,17 +60,10 @@ const JudgeList: React.FC = () => {
   const [judges, setJudges] = useState<Judge[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedExpertise, setSelectedExpertise] = useState('');
-  const [selectedLanguage, setSelectedLanguage] = useState('');
   const [priceRange, setPriceRange] = useState('');
   const [contactVisibility, setContactVisibility] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [ratingLoading, setRatingLoading] = useState<string | null>(null);
-  const [ratingSuccess, setRatingSuccess] = useState<string | null>(null);
-  const [ratingError, setRatingError] = useState<string | null>(null);
-  const [alreadyRatedMap, setAlreadyRatedMap] = useState<{ [judgeId: string]: boolean }>({});
-  const [ratingValueMap, setRatingValueMap] = useState<{ [judgeId: string]: number | null }>({});
-  const [reviewMap, setReviewMap] = useState<{ [judgeId: string]: string }>({});
   const [judgeRatings, setJudgeRatings] = useState<{ [judgeId: string]: { avgRating: number; totalReviews: number } }>({});
 
   // 专业领域选项
@@ -82,15 +74,6 @@ const JudgeList: React.FC = () => {
     { value: 'academic', label: '学术竞赛', icon: '📚'},
     { value: 'case-competition', label: '案例分析', icon: '📊'},
     { value: 'other', label: '其他', icon: '📋'},
-  ];
-
-  // 语言选项
-  const languageOptions = [
-    { value: '', label: '全部语言'},
-    { value: 'chinese', label: '中文'},
-    { value: 'english', label: 'English' },
-    { value: 'bilingual', label: '双语' },
-    { value: 'multilingual', label: '多语言' },
   ];
 
   // 价格范围选项
@@ -149,7 +132,7 @@ const JudgeList: React.FC = () => {
     try {
       setLoading(true);
       
-      const querySnapshot = await pb.collection('judges').getFullList({ sort: '-created' });
+      const querySnapshot = await publicJudgeDirectory();
       const loadedJudges: Judge[] = querySnapshot.map((doc) => ({
         id: doc.id,
         fullName: doc.fullName || 'Unknown Judge',
@@ -172,7 +155,7 @@ const JudgeList: React.FC = () => {
         showContactInfo: !!doc.showContactInfo,
         judgeTypes: doc.judgeTypes || [],
       }));
-      setJudges(loadedJudges);
+      setJudges(loadedJudges.filter(judge => judge.status === 'approved' && !judge.judgeTypes?.includes('随队评委')));
     } catch (err) {
       console.error("Error loading judges: ", err);
       setError('加载评委列表失败，请稍后重试');
@@ -187,10 +170,6 @@ const JudgeList: React.FC = () => {
 
   const handleExpertiseChange = (event: SelectChangeEvent<string>) => {
     setSelectedExpertise(event.target.value);
-  };
-
-  const handleLanguageChange = (event: SelectChangeEvent<string>) => {
-    setSelectedLanguage(event.target.value);
   };
 
   const handlePriceRangeChange = (event: SelectChangeEvent<string>) => {
@@ -211,8 +190,7 @@ const JudgeList: React.FC = () => {
     const matchesExpertise = selectedExpertise === '' || 
                            judge.expertise?.some(exp => exp.toLowerCase().includes(selectedExpertise.toLowerCase()));
     
-    const matchesLanguage = selectedLanguage === '' || 
-                          judge.languages?.some(lang => lang.toLowerCase().includes(selectedLanguage.toLowerCase()));
+
     
     const matchesContactVisibility = contactVisibility === '' || 
                                    (contactVisibility === 'public' && judge.showContactInfo) ||
@@ -237,7 +215,7 @@ const JudgeList: React.FC = () => {
       }
     }
     
-    return matchesSearch && matchesExpertise && matchesLanguage && matchesPrice && matchesContactVisibility;
+    return matchesSearch && matchesExpertise && matchesPrice && matchesContactVisibility;
   }).sort((a, b) => {
     // Sort by average rating (highest first)
     const ratingA = judgeRatings[a.id]?.avgRating || 0;
@@ -257,63 +235,6 @@ const JudgeList: React.FC = () => {
   const getExpertiseIcon = (expertise: string) => {
     const found = expertiseOptions.find(opt => opt.value === expertise.toLowerCase());
     return found?.icon || '📋';
-  };
-
-  // Check if user has already rated this judge
-  const checkAlreadyRated = async (userId: string, judgeId: string) => {
-    const res = await pb.collection('ratings').getList(1, 1, {
-      filter: `userId = "${userId}" && judgeId = "${judgeId}"`,
-    });
-    return res.items.length > 0;
-  };
-
-  const handleRatingChange = (judgeId: string, value: number | null) => {
-    setRatingValueMap(prev => ({ ...prev, [judgeId]: value }));
-  };
-
-  const handleReviewChange = (judgeId: string, value: string) => {
-    setReviewMap(prev => ({ ...prev, [judgeId]: value }));
-  };
-
-  const handleSubmitRating = async (judge: Judge) => {
-    setRatingError(null);
-    setRatingSuccess(null);
-    setRatingLoading(judge.id);
-    try {
-      const user = auth.getCurrentUser();
-      if (!user) {
-        setRatingError('You must be logged in to rate a judge.');
-        setRatingLoading(null);
-        return;
-      }
-      const ratingValue = ratingValueMap[judge.id];
-      if (!ratingValue) {
-        setRatingError('Please select a rating.');
-        setRatingLoading(null);
-        return;
-      }
-      // Prevent duplicate ratings
-      const hasRated = await checkAlreadyRated(user.id, judge.id);
-      if (hasRated) {
-        setAlreadyRatedMap(prev => ({ ...prev, [judge.id]: true }));
-        setRatingLoading(null);
-        return;
-      }
-      await pb.collection('ratings').create({
-        userId: user.id,
-        judgeId: judge.id,
-        judgeName: judge.fullName,
-        rating: ratingValue,
-        review: reviewMap[judge.id] || '',
-      });
-      setRatingSuccess(judge.id);
-      setRatingValueMap(prev => ({ ...prev, [judge.id]: null }));
-      setReviewMap(prev => ({ ...prev, [judge.id]: '' }));
-    } catch (err: any) {
-      setRatingError(err.message || 'Failed to submit rating.');
-    } finally {
-      setRatingLoading(null);
-    }
   };
 
   if (loading) {
@@ -402,7 +323,7 @@ const JudgeList: React.FC = () => {
 
         {/* Action Buttons */}
         <Box sx={{ display: 'flex', justifyContent: 'center', gap: 2, mt: 2, flexWrap: 'wrap' }}>
-          <Button
+          {hasAdminAccess() && <Button
             variant="contained"
             sx={{ 
               bgcolor: '#ff9800',
@@ -414,7 +335,7 @@ const JudgeList: React.FC = () => {
             startIcon={<AddIcon />}
           >
             成为评委/教练
-          </Button>
+          </Button>}
         </Box>
       </Box>
 
@@ -490,9 +411,9 @@ const JudgeList: React.FC = () => {
             <Typography color="text.secondary" sx={{ mb: 3 }}>
               尝试调整搜索条件或成为评委
             </Typography>
-            <Button variant="contained" startIcon={<AddIcon />} onClick={() => navigate('/judge-profile')}>
+            {hasAdminAccess() && <Button variant="contained" startIcon={<AddIcon />} onClick={() => navigate('/judge-profile')}>
               成为评委/教练
-            </Button>
+            </Button>}
           </Paper>
         ) : (
           <Box 

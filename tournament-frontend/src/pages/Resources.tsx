@@ -1,3 +1,4 @@
+import { hasAdminAccess } from '../services/accessService';
 import React, { useEffect, useState } from 'react';
 import {
   Container,
@@ -90,12 +91,12 @@ const Resources: React.FC = () => {
             资源库
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            来自 PocketBase 的资料与稿件
+            辩论资料、赛事稿件与经验分享
           </Typography>
         </Box>
-        <Button startIcon={<AddIcon />} variant="contained" onClick={() => navigate('/addresource')}>
+        {hasAdminAccess() && <Button startIcon={<AddIcon />} variant="contained" onClick={() => navigate('/addresource')}>
           上传资源
-        </Button>
+        </Button>}
       </Box>
 
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ mb: 3 }}>
@@ -128,6 +129,7 @@ const Resources: React.FC = () => {
         </TextField>
       </Stack>
 
+      {filtered.length === 0 && <Alert severity="info">没有找到匹配的资料，请调整搜索条件或上传资源。</Alert>}
       <Grid container spacing={2}>
         {filtered.map((r) => (
           <Grid item xs={12} md={4} key={r.id}>

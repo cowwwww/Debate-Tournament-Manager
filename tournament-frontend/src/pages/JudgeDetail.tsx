@@ -1,3 +1,5 @@
+import { publicJudgeDirectory } from '../services/judgeService';
+import { hasAdminAccess } from '../services/accessService';
 import React, { useState, useEffect, useMemo } from 'react';
 import { useParams } from 'react-router-dom';
 import {
@@ -24,14 +26,10 @@ import {
   Phone as PhoneIcon,
   Message as MessageIcon,
   ContentCopy as CopyIcon,
-  Lock as LockIcon,
-  Star as StarIcon,
 } from '@mui/icons-material';
 import pb from '../services/pocketbase';
-import { auth } from '../services/authService';
 import TextField from '@mui/material/TextField';
 import CircularProgress from '@mui/material/CircularProgress';
-// TODO: implement lifetime access check with PocketBase if needed
 
 interface JudgeData {
   fullName: string;
@@ -82,7 +80,6 @@ const JudgeDetail = () => {
   const [loadingRating, setLoadingRating] = useState(false);
   const [success, setSuccess] = useState(false);
   const [alreadyRated, setAlreadyRated] = useState(false);
-  const [hasLifetimeAccess, setHasLifetimeAccess] = useState(true);
   const [ratings, setRatings] = useState<RatingData[]>([]);
   const [ratingsLoading, setRatingsLoading] = useState(true);
   const [ratingsError, setRatingsError] = useState<string | null>(null);
@@ -101,7 +98,8 @@ const JudgeDetail = () => {
   useEffect(() => {
     const fetchJudgeData = async () => {
       try {
-        const record = await pb.collection('judges').getOne(id!);
+        const record = (await publicJudgeDirectory({ id }))[0];
+        if (!record) throw new Error('评委资料尚未公开');
         setJudge(record as unknown as JudgeData);
       } catch (err) {
         console.error('Error fetching judge data:', err);
@@ -114,7 +112,6 @@ const JudgeDetail = () => {
     fetchJudgeData();
   }, [id]);
 
-  // For now allow access; implement PB-based check if needed
 
   // Fetch all ratings for this judge
   useEffect(() => {
@@ -127,7 +124,6 @@ const JudgeDetail = () => {
           filter: `judgeId = "${id}"`,
           sort: '-created',
         });
-        const user = auth.getCurrentUser();
         const ratingsList: RatingData[] = list.map(r => ({
           id: r.id,
           userId: r.userId,
@@ -137,12 +133,8 @@ const JudgeDetail = () => {
           review: r.review,
           created: r.created,
         }));
-        let currentUserRating: RatingData | null = null;
-        if (user) {
-          currentUserRating = ratingsList.find(r => r.userId === user.id) || null;
-        }
         setRatings(ratingsList);
-        setUserRating(currentUserRating);
+        setUserRating(null);
       } catch (err: unknown) {
         if (err instanceof Error) {
           setRatingsError(err.message || '无法获取评分数据');
@@ -154,7 +146,6 @@ const JudgeDetail = () => {
       }
     };
     fetchRatings();
-    // eslint-disable-next-line
   }, [id]);
 
   // Calculate average rating and review count
@@ -164,14 +155,6 @@ const JudgeDetail = () => {
   }, [ratings]);
   const totalReviews = ratings.length;
 
-  // Check if user has already rated this judge
-  const checkAlreadyRated = async (userId: string, judgeId: string) => {
-    const res = await pb.collection('ratings').getList(1, 1, {
-      filter: `userId = "${userId}" && judgeId = "${judgeId}"`,
-    });
-    return res.items.length > 0;
-  };
-
   const handleSubmitRating = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -179,31 +162,22 @@ const JudgeDetail = () => {
     setAlreadyRated(false);
     setLoadingRating(true);
     try {
-      const user = auth.getCurrentUser();
-      if (!user) {
-        setError('您必须登录才能评分。');
-        setLoadingRating(false);
-        return;
-      }
       if (!id || !judge?.fullName || !rating) {
         setError('请给出评分。');
         setLoadingRating(false);
         return;
       }
-      // Prevent duplicate ratings
-      const hasRated = await checkAlreadyRated(user.id, id);
-      if (hasRated) {
-        setAlreadyRated(true);
-        setLoadingRating(false);
-        return;
-      }
-      await pb.collection('ratings').create({
-        userId: user.id,
+      const created = await pb.collection('ratings').create({
+        userId: 'anonymous',
         judgeId: id,
         judgeName: judge.fullName,
         rating,
         review,
       });
+      const submitted: RatingData = { id: created.id, userId: 'anonymous', judgeId: id, judgeName: judge.fullName, rating, review, created: created.created };
+      setRatings(previous => [submitted, ...previous]);
+      setUserRating(submitted);
+      setAlreadyRated(true);
       setSuccess(true);
       setReview('');
       setRating(null);
@@ -439,7 +413,7 @@ const JudgeDetail = () => {
             </Box>
             
             {/* Rating form */}
-            <Box sx={{ mb: 4, pb: 4, borderBottom: '1px solid', borderColor: alpha(theme.palette.divider, 0.3) }}>
+            {hasAdminAccess() && <Box sx={{ mb: 4, pb: 4, borderBottom: '1px solid', borderColor: alpha(theme.palette.divider, 0.3) }}>
               <Typography variant="subtitle1" sx={{ mb: 2, fontWeight: 600 }}>
                 为该评委打分
               </Typography>
@@ -498,16 +472,15 @@ const JudgeDetail = () => {
                   </Button>
                 </Box>
               )}
-            </Box>
+            </Box>}
 
             {/* Reviews list */}
 
           </CardContent>
         </Card>
 
-            {/* Contact Information - Restricted to Lifetime Users */}
+            {/* Public contact information */}
             {judge.showContactInfo ? (
-              hasLifetimeAccess ? (
                 <Card 
                   sx={{ 
                     borderRadius: 3,
@@ -572,31 +545,6 @@ const JudgeDetail = () => {
                     </Stack>
                   </CardContent>
                 </Card>
-              ) : (
-                <Card 
-                  sx={{ 
-                    borderRadius: 3,
-                    boxShadow: '0 4px 20px rgba(0,0,0,0.05)',
-                    mb: 3,
-                    border: '1px solid',
-                    borderColor: 'warning.main',
-                    background: 'linear-gradient(135deg, #FFF3E0 0%, #FFE0B2 100%)'
-                  }}
-                >
-                  <CardContent sx={{ p: 3, textAlign: 'center' }}>
-                    <LockIcon sx={{ fontSize: 48, color: 'warning.main', mb: 2 }} />
-                    <Typography variant="h6" gutterBottom sx={{ fontWeight: 700, color: 'warning.dark' }}>
-                      联系方式和收费信息
-                    </Typography>
-                    <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
-                      此评委的联系方式和详细收费仅对主办方版开放
-                    </Typography>
-                    <Alert severity="info" sx={{ mb: 3 }}>
-                      请先登录，然后升级为主办方版
-                    </Alert>
-                  </CardContent>
-                </Card>
-              )
             ) : (
               <Card 
                 sx={{ 

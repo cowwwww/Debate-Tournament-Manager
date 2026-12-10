@@ -25,7 +25,6 @@ import {
 } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
 import { createResource } from '../services/resourceService';
-import { auth } from '../services/authService';
 
 interface ResourceFormData {
   // Basic Info
@@ -107,12 +106,6 @@ const AddResource: React.FC = () => {
   const handleSubmit = async () => {
     if (!formData.file || !formData.category || !formData.description) {
       setError('请填写所有必填字段并上传文件');
-      return;
-    }
-
-    // Check if user is authenticated
-    if (!auth.getCurrentUser()) {
-      setError('请先登录再上传资源');
       return;
     }
 

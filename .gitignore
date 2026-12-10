@@ -2,6 +2,10 @@
 node_modules/
 .pnp
 .pnp.js
+venv/
+.venv/
+__pycache__/
+*.py[cod]
 
 # Testing
 coverage/
@@ -31,6 +35,8 @@ build/
 pocketbase/pb_data/
 pocketbase/*.log
 pocketbase/pocketbase_*.zip
+pocketbase/pocketbase
+pocketbase/pb_backups/
 
 # Backups
 *.bak
@@ -49,5 +55,11 @@ temp/
 exec -l /
 
 # Keep these files for deployment
-!pocketbase/pocketbase
 !pocketbase/Dockerfile
+.vercel
+
+.venv-speech/
+
+# Browser test artifacts
+tournament-frontend/test-results/
+tournament-frontend/playwright-report/

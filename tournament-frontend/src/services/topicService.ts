@@ -14,9 +14,7 @@ export interface Topic {
 
 export const getTopics = async (): Promise<Topic[]> => {
   try {
-    const records = await pb.collection('topics').getFullList({
-      sort: '-created',
-    });
+    const records = await pb.collection('topics').getFullList();
     
     return records.map(record => ({
       id: record.id,
@@ -31,7 +29,7 @@ export const getTopics = async (): Promise<Topic[]> => {
     }));
   } catch (error) {
     console.error('Error fetching topics:', error);
-    return [];
+    throw error;
   }
 };
 

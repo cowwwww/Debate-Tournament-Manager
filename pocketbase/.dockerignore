@@ -1,0 +1,11 @@
+*
+!Dockerfile
+!start.sh
+!pb_hooks/
+!pb_hooks/**
+!pb_migrations/
+!pb_migrations/**
+!scripts/
+!scripts/**
+!seed/
+!seed/**

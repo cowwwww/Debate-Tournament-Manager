@@ -1,18 +1,20 @@
 import PocketBase from 'pocketbase';
 
-// Use environment variable for production, fallback to Railway deployment
-// NOTE: For local development, set VITE_POCKETBASE_URL=http://127.0.0.1:8090
+// Local development can override the public production API via .env.local.
 const POCKETBASE_URL =
   (import.meta.env.VITE_POCKETBASE_URL as string | undefined)?.trim() ||
-  'https://pocketbase-railway-production-d9aa.up.railway.app'; // Railway deployment (new)
+  'https://api.bianluns.com';
 
-// Initialize PocketBase client
 const pb = new PocketBase(POCKETBASE_URL);
-
-// Enable auto cancellation for duplicate requests
 pb.autoCancellation(false);
 
-// Log the PocketBase URL for debugging
+// Expired or invalid tokens are still sent as Authorization unless cleared — that breaks
+// public List/Search rules (server returns 401/403 and the app showed an empty list).
+if (pb.authStore.token && (!pb.authStore.isValid ||
+    (pb.authStore.model?.collectionName !== '_superusers' && pb.authStore.model?._legacyAdmin !== true))) {
+  pb.authStore.clear();
+}
+
 console.log('PocketBase URL:', POCKETBASE_URL);
 
 export default pb;

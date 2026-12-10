@@ -1,9 +1,14 @@
 import pb from './pocketbase';
+import { hasAdminAccess } from './accessService';
+import type { RecordModel } from 'pocketbase';
 
 export type JudgeType = '随队评委' | '外聘评委' | '教学导师' | '技术裁判';
 
 export interface Judge {
   id: string;
+  userId?: string;
+  tournamentId?: string;
+  sourceMemberId?: string;
   fullName: string;
   wechatId?: string;
   phone?: string;
@@ -31,11 +36,11 @@ export interface Judge {
   updatedAt: string;
 }
 
-const staticJudges: Judge[] = [
-];
-
-const mapRecord = (record: any): Judge => ({
+const mapRecord = (record: RecordModel): Judge => ({
   id: record.id,
+  tournamentId: record.tournamentId || '',
+  sourceMemberId: record.sourceMemberId || '',
+  userId: record.userId || record.user || '',
   fullName: record.fullName || 'Unknown Judge',
   wechatId: record.wechatId,
   phone: record.phone,
@@ -62,29 +67,27 @@ const mapRecord = (record: any): Judge => ({
   updatedAt: record.updated || '',
 });
 
-export const listJudges = async (): Promise<Judge[]> => {
-  try {
-    const records = await pb.collection('judges').getFullList({
-      sort: '-created',
-    });
-    const mapped = records.map(mapRecord);
-    const merged = [
-      ...staticJudges.filter((s) => !mapped.find((m) => m.id === s.id)),
-      ...mapped,
-    ];
-    return merged;
-  } catch (error) {
-    console.error('Error listing judges:', error);
-    return staticJudges;
-  }
+export function judgesForTournament(judges: Judge[], tournamentId: string): Judge[] {
+  return judges.filter(judge => (!judge.tournamentId || judge.tournamentId === tournamentId) && (judge.judgeTypes?.includes('随队评委')
+    ? judge.tournamentId === tournamentId
+    : !judge.sourceMemberId || Boolean(judge.judgeTypes?.length)));
+}
+
+export function publicJudgeDirectory(params: { tournamentId?: string; id?: string } = {}) {
+  return pb.send<RecordModel[]>('/api/judge-directory', { method: 'GET', query: params });
+}
+
+export const listJudges = async (tournamentId?: string): Promise<Judge[]> => {
+  if (!hasAdminAccess()) return (await publicJudgeDirectory({ tournamentId })).map(mapRecord);
+  const records = await pb.collection('judges').getFullList();
+  const judges = records.map(mapRecord);
+  return tournamentId ? judgesForTournament(judges, tournamentId) : judges;
 };
 
 export const getJudgeById = async (id: string): Promise<Judge | null> => {
-  const staticJudge = staticJudges.find((j) => j.id === id);
-  if (staticJudge) return staticJudge;
-
   try {
-    const record = await pb.collection('judges').getOne(id);
+    const record = hasAdminAccess() ? await pb.collection('judges').getOne(id) : (await publicJudgeDirectory({ id }))[0];
+    if (!record) return null;
     return mapRecord(record);
   } catch (error) {
     console.error('Error fetching judge by ID:', error);
@@ -115,28 +118,6 @@ export const updateJudge = async (id: string, judge: Partial<Judge>): Promise<vo
 
 export const updateJudgeTypes = async (id: string, judgeTypes: JudgeType[]): Promise<void> => {
   await updateJudge(id, { judgeTypes });
-};
-
-export const updateJudgeObligation = async (
-  judgeId: string,
-  tournamentId: string,
-  roundsJudged: number
-): Promise<void> => {
-  const judge = await getJudgeById(judgeId);
-  if (!judge) throw new Error('Judge not found');
-
-  await updateJudge(judgeId, {
-    currentObligationRounds: (judge.currentObligationRounds || 0) + roundsJudged,
-  });
-};
-
-export const getAvailableJudges = async (tournamentId?: string): Promise<Judge[]> => {
-  const judges = await listJudges();
-  return judges.filter((j) => {
-    // Filter out judges who have reached their obligation limit
-    const availableRounds = (j.maxObligationRounds || 3) - (j.currentObligationRounds || 0);
-    return availableRounds > 0 && j.status === 'approved';
-  });
 };
 
 export const deleteJudge = async (id: string): Promise<void> => {

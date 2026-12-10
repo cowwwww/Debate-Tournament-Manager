@@ -8,7 +8,9 @@
     "build": "tsc -b && vite build",
     "postbuild": "rm -f dist/sounds/before1.MP4 dist/sounds/after2.MP4 || true",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node tests/individual-registration.mjs && playwright test",
+    "test:browser": "playwright test"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",
@@ -16,7 +18,7 @@
     "@mui/icons-material": "^5.15.11",
     "@mui/material": "^5.15.11",
     "@mui/system": "^5.15.11",
-    "pocketbase": "^0.26.5",
+    "pocketbase": "^0.26.8",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "react-easy-crop": "^5.4.2",
@@ -25,6 +27,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.25.0",
+    "@playwright/test": "^1.65.1",
     "@types/react": "^18.2.0",
     "@types/react-dom": "^18.2.0",
     "@types/uuid": "^9.0.1",

@@ -13,8 +13,6 @@ import {
   Step,
   StepLabel,
   Slider,
-  FormControlLabel,
-  Switch,
   Stack,
   Chip,
 } from '@mui/material';

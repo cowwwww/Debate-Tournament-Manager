@@ -113,7 +113,6 @@ const RegistrationManagement: React.FC = () => {
           reg.participants?.join(' '),
           reg.wechatId,
           reg.contact,
-          reg.category,
         ]
           .filter(Boolean)
           .join(' ')
@@ -163,12 +162,11 @@ const RegistrationManagement: React.FC = () => {
           { id: '5', type: 'number', label: '年龄', required: true, placeholder: '请输入年龄' },
           { id: '6', type: 'select', label: '性别', required: true, options: ['男', '女'] },
           { id: '7', type: 'text', label: '学校/单位', required: false, placeholder: '请输入所在学校或单位' },
-          { id: '8', type: 'select', label: '参赛组别', required: true, options: ['男子单打', '女子单打', '男子双打', '女子双打', '混合双打'] },
-          { id: '9', type: 'textarea', label: '比赛经验', required: false, placeholder: '请简要描述您的比赛经验' },
-          { id: '10', type: 'text', label: '紧急联系人', required: true, placeholder: '紧急情况联系人姓名' },
-          { id: '11', type: 'phone', label: '紧急联系电话', required: true, placeholder: '紧急联系人电话' },
-          { id: '12', type: 'file', label: '身份证明', required: false, placeholder: '上传身份证或学生证照片' },
-          { id: '13', type: 'checkbox', label: '同意参赛条款', required: true },
+          { id: '8', type: 'textarea', label: '比赛经验', required: false, placeholder: '请简要描述您的比赛经验' },
+          { id: '9', type: 'text', label: '紧急联系人', required: true, placeholder: '紧急情况联系人姓名' },
+          { id: '10', type: 'phone', label: '紧急联系电话', required: true, placeholder: '紧急联系人电话' },
+          { id: '11', type: 'file', label: '身份证明', required: false, placeholder: '上传身份证或学生证照片' },
+          { id: '12', type: 'checkbox', label: '同意参赛条款', required: true },
         ],
       };
       setCurrentForm(defaultForm);
@@ -259,11 +257,10 @@ const RegistrationManagement: React.FC = () => {
 
   const exportRegistrations = () => {
     const csvContent = [
-      ['队伍', '成员', '组别', '状态', '支付', '报名时间'].join(','),
+      ['队伍', '成员', '状态', '支付', '报名时间'].join(','),
       ...filteredRegistrations.map(reg => [
         reg.teamName || reg.participants?.[0] || '',
         reg.participants?.join('|') || '',
-        reg.category || '',
         getStatusText(reg.status || 'pending'),
         getStatusText(reg.paymentStatus || 'pending'),
         new Date(reg.createdAt || reg.updatedAt || '').toLocaleDateString(),
@@ -423,7 +420,6 @@ const RegistrationManagement: React.FC = () => {
                   <TableCell>参赛者</TableCell>
                   <TableCell>联系方式</TableCell>
                   <TableCell>基本信息</TableCell>
-                  <TableCell>参赛组别</TableCell>
                   <TableCell>审核状态</TableCell>
                   <TableCell>支付状态</TableCell>
                   <TableCell>报名时间</TableCell>
@@ -449,9 +445,6 @@ const RegistrationManagement: React.FC = () => {
                             <Typography variant="subtitle2" sx={{ fontWeight: 'bold' }}>
                               {displayName}
                             </Typography>
-                            <Typography variant="caption" color="text.secondary">
-                              {registration.category || '未分组'}
-                            </Typography>
                           </Box>
                         </Box>
                       </TableCell>
@@ -471,14 +464,6 @@ const RegistrationManagement: React.FC = () => {
                             <Typography variant="body2">{registration.wechatId || '无'}</Typography>
                           </Box>
                         </Box>
-                      </TableCell>
-
-                      <TableCell>
-                        <Chip
-                          label={registration.category || '未指定'}
-                          variant="outlined"
-                          size="small"
-                        />
                       </TableCell>
 
                       <TableCell>

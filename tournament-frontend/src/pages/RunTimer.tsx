@@ -1,3 +1,5 @@
+import { takeAudioFocus } from '../services/audioFocus';
+import RunTimerDisplay from '../components/RunTimerDisplay';
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useLocation } from 'react-router-dom';
 import { Box, Typography, TextField, Button, Paper, Collapse, IconButton, Card, Divider, keyframes, FormControl, InputLabel, Select, MenuItem } from '@mui/material';
@@ -158,14 +160,21 @@ const RunTimer = () => {
   const [soundMode, setSoundMode] = useState<'bell' | 'beep' | 'custom'>('bell');
   const [customSoundUrl, setCustomSoundUrl] = useState<string | null>(null);
   const audioCandidates = ['/end.wav', '/end (1).wav', '/end%20(1).wav'];
-  const before1Ref = useRef<HTMLAudioElement | null>(null);
-  const before2Ref = useRef<HTMLAudioElement | null>(null);
   const after1Ref = useRef<HTMLAudioElement | null>(null);
   const after2Ref = useRef<HTMLAudioElement | null>(null);
+  const soundAllowedRef = useRef(true);
+  const previewSoundRef = useRef<HTMLAudioElement | null>(null);
+  const stopAllAudio = () => {
+    [warningSoundRef, finishedSoundRef, after1Ref, after2Ref, previewSoundRef].forEach(ref => ref.current?.pause());
+    soundAllowedRef.current = false;
+  };
+  useEffect(() => () => stopAllAudio(), []);
+
 
   const playBeep = (times = 1, freq = 880, duration = 0.25) => {
+    if (!soundAllowedRef.current) return;
     try {
-      const AudioCtx = (window.AudioContext || (window as any).webkitAudioContext);
+      const AudioCtx = (window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext);
       if (!AudioCtx) return;
       const ctx = new AudioCtx();
       const startTime = ctx.currentTime;
@@ -182,7 +191,7 @@ const RunTimer = () => {
         osc.start(t);
         osc.stop(t + duration);
       }
-    } catch (_) {
+    } catch {
       // ignore fallback errors
     }
   };
@@ -363,6 +372,7 @@ const RunTimer = () => {
   };
 
   const playTrack = (ref: React.MutableRefObject<HTMLAudioElement | null>, src: string) => {
+    stopAllAudio(); takeAudioFocus(stopAllAudio); soundAllowedRef.current = true;
     if (!ref.current) {
       ref.current = new Audio(src);
     }
@@ -501,7 +511,8 @@ const RunTimer = () => {
   }, [timeRemaining, timeRemaining2, isActive, currentStepIndex, project]);
 
   const playSound = (audio: HTMLAudioElement | null, times: number) => {
-    if (!audio) return;
+    if (!audio || !soundAllowedRef.current) return;
+    warningSoundRef.current?.pause(); finishedSoundRef.current?.pause();
     if (soundMode === 'beep') {
       playBeep(times);
       return;
@@ -529,7 +540,7 @@ const RunTimer = () => {
       const src = await loadAudio();
       playSound(warningSoundRef.current, 1);
       console.info('Playing test sound from', audioSourcePathRef.current || src || soundMode);
-    } catch (_err) {
+    } catch {
       playBeep(1);
       alert('音频加载失败，请确认 /public/end.wav 存在，或使用自定义上传；同时检查浏览器/系统静音。');
     }
@@ -547,10 +558,10 @@ const RunTimer = () => {
     const allZero = times.every((t) => t <= 0);
 
     if (!warningPlayedRef.current && minPositive !== null && minPositive <= 30) {
+      warningPlayedRef.current = true;
       loadAudio()
         .then(() => {
           playSound(warningSoundRef.current, 1);
-          warningPlayedRef.current = true;
         })
         .catch(() => {
           playBeep(1);
@@ -558,10 +569,10 @@ const RunTimer = () => {
     }
 
     if (!finishedPlayedRef.current && allZero) {
+      finishedPlayedRef.current = true;
       loadAudio()
         .then(() => {
-          playSound(finishedSoundRef.current, 2);
-          finishedPlayedRef.current = true;
+          playSound(finishedSoundRef.current, 1);
         })
         .catch(() => {
           playBeep(2);
@@ -571,6 +582,7 @@ const RunTimer = () => {
 
 
   const handleStartPauseResume = () => {
+    takeAudioFocus(stopAllAudio); soundAllowedRef.current = true;
     if (!isActive) {
       // Starting the timer from CURRENT step, not step 0
       if (project && project.timerSteps.length > 0) {
@@ -715,12 +727,6 @@ const RunTimer = () => {
       window.removeEventListener('keydown', handleKeyPress);
     };
   }, [handleStartPauseResume, handleSwitchTimers, handleResetTimer, handlePreviousStep, handleNextStep]); // Depend on handler functions
-
-  const formatTime = (time: number) => {
-    const minutes = Math.floor(time / 60);
-    const seconds = time % 60;
-    return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
-  };
 
   const handleTeamLogoUpload = async (event: React.ChangeEvent<HTMLInputElement>, team: 'positive' | 'negative') => {
     const file = event.target.files?.[0];
@@ -912,8 +918,9 @@ const RunTimer = () => {
   // Play audio for a segment
   const playAudio = (audioUrl?: string) => {
     if (!audioUrl) return;
-    const audio = new Audio(audioUrl);
-    audio.play();
+    stopAllAudio(); takeAudioFocus(stopAllAudio); soundAllowedRef.current = true;
+    previewSoundRef.current = new Audio(audioUrl);
+    void previewSoundRef.current.play();
   };
 
   // Add a new segment
@@ -1133,78 +1140,9 @@ const RunTimer = () => {
             </Box>
           )}
 
-          {isDualTimerStep ? (
-            // Dual Timer Display
-            <Box sx={{ textAlign: 'center' }}>
-              <Typography
-                variant="h2"
-                sx={{
-                  fontWeight: 'bold',
-                  mb: 2,
-                  fontSize: { xs: '2.25rem', md: '3rem' },
-                }}
-              >
-                {currentStepLabel}
-              </Typography>
-              <Box sx={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
-                <Box sx={{ textAlign: 'center' }}>
-                  <Typography variant="h1" sx={{ mt: 2 }}>
-                    正方
-                  </Typography>
-                  <Typography
-                    sx={{
-                      fontSize: '8rem',
-                      lineHeight: 1,
-                      fontWeight: 'bold',
-                      color: activeTimer === 1 ? activeTimerColor : textColor
-                    }}
-                  >
-                    {formatTime(timeRemaining)}
-                  </Typography>
-
-                </Box>
-                <Box sx={{ textAlign: 'center' }}>
-                  <Typography variant="h1" sx={{ mt: 2 }}>
-                    反方
-                  </Typography>
-                  <Typography
-                    sx={{
-                      fontSize: '8rem',
-                      lineHeight: 1,
-                      fontWeight: 'bold',
-                      color: activeTimer === 2 ? activeTimerColor : textColor
-                    }}
-                  >
-                    {formatTime(timeRemaining2)}
-                  </Typography>
-
-                </Box>
-              </Box>
-            </Box>
-          ) : (
-            // Single Timer Display
-            <Box sx={{ textAlign: 'center' }}>
-              <Typography
-                variant="h2"
-                sx={{
-                  fontWeight: 'bold',
-                  mb: 2,
-                  fontSize: { xs: '2.25rem', md: '3rem' },
-                }}
-              >
-                {currentStepLabel}
-              </Typography>
-              <Typography
-                sx={{
-                  fontSize: '10rem',
-                  lineHeight: 1,
-                  fontWeight: 'bold'
-                }}
-              >
-                {formatTime(timeRemaining)}
-              </Typography>
-            </Box>
-          )}
+          <RunTimerDisplay label={currentStepLabel} remainingSeconds={timeRemaining}
+            secondarySeconds={timeRemaining2} dual={isDualTimerStep} activeSide={activeTimer === 2 ? 'B' : 'A'}
+            textColor={textColor} activeColor={activeTimerColor} />
         </Box>
 
         {/* Timer Controls (Bottom) */}
@@ -1723,22 +1661,7 @@ const RunTimer = () => {
             </Box>
 
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap', mb: 2 }}>
-              <Typography variant="body2" sx={{ color: textColor }}>赛前音乐/赛后音乐：</Typography>
-              <Button
-                variant="outlined"
-                size="small"
-                onClick={() =>
-                  playTrack(
-                    before1Ref,
-                    'https://media.githubusercontent.com/media/cowwwww/bianlun/main/tournament-frontend/public/sounds/before1.MP4?raw=1'
-                  )
-                }
-              >
-                赛前音乐1 播放
-              </Button>
-              <Button variant="outlined" size="small" onClick={() => pauseTrack(before1Ref)}>暂停</Button>
-              <Button variant="outlined" size="small" onClick={() => playTrack(before2Ref, encodeURI('/sounds/before2.wav'))}>赛前音乐2 播放</Button>
-              <Button variant="outlined" size="small" onClick={() => pauseTrack(before2Ref)}>暂停</Button>
+              <Typography variant="body2" sx={{ color: textColor }}>赛后音乐：</Typography>
               <Button variant="outlined" size="small" onClick={() => playTrack(after1Ref, encodeURI('/sounds/after1.wav'))}>赛后音乐1 播放</Button>
               <Button variant="outlined" size="small" onClick={() => pauseTrack(after1Ref)}>暂停</Button>
               <Button

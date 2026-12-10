@@ -2,64 +2,44 @@ import { createTheme } from '@mui/material/styles';
 
 export const theme = createTheme({
   palette: {
-    primary: {
-      main: '#000000',
-      light: '#333333',
-      dark: '#000000',
-    },
-    secondary: {
-      main: '#9c27b0',
-      light: '#ba68c8',
-      dark: '#7b1fa2',
-    },
-    background: {
-      default: '#f5f5f5',
-      paper: '#ffffff',
-    },
+    primary: { main: '#254c3e', light: '#eaf1ed', dark: '#18352b' },
+    secondary: { main: '#60736b' },
+    success: { main: '#357454' },
+    background: { default: '#f7f8f7', paper: '#ffffff' },
+    text: { primary: '#202923', secondary: '#727b75' },
+    divider: '#e7ebe8',
   },
+  shape: { borderRadius: 10 },
   typography: {
-    fontFamily: '"Roboto", "Helvetica", "Arial", sans-serif',
-    h1: {
-      fontSize: '2.5rem',
-      fontWeight: 600,
-    },
-    h2: {
-      fontSize: '2rem',
-      fontWeight: 600,
-    },
-    h3: {
-      fontSize: '1.75rem',
-      fontWeight: 600,
-    },
-    h4: {
-      fontSize: '1.5rem',
-      fontWeight: 600,
-    },
-    h5: {
-      fontSize: '1.25rem',
-      fontWeight: 600,
-    },
-    h6: {
-      fontSize: '1rem',
-      fontWeight: 600,
-    },
+    fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
+    fontSize: 14,
+    h1: { fontSize: '2.25rem', fontWeight: 600, letterSpacing: '-.04em' },
+    h2: { fontSize: '1.9rem', fontWeight: 600, letterSpacing: '-.03em' },
+    h3: { fontSize: '1.65rem', fontWeight: 600 },
+    h4: { fontSize: '1.4rem', fontWeight: 600 },
+    h5: { fontSize: '1.15rem', fontWeight: 600 },
+    h6: { fontSize: '1rem', fontWeight: 600 },
+    body1: { fontSize: '.9375rem', lineHeight: 1.75 },
+    body2: { fontSize: '.875rem', lineHeight: 1.65 },
+    button: { fontWeight: 500, textTransform: 'none' },
   },
   components: {
-    MuiButton: {
-      styleOverrides: {
-        root: {
-          borderRadius: 8,
-          textTransform: 'none',
-        },
-      },
-    },
-    MuiCard: {
-      styleOverrides: {
-        root: {
-          borderRadius: 12,
-          boxShadow: '0 4px 6px rgba(0, 0, 0, 0.1)',
-        },
-      },
-    },
+    MuiButton: { defaultProps: { disableElevation: true }, styleOverrides: { root: { borderRadius: 7, padding: '8px 16px', textTransform: 'none' }, outlined: { borderColor: '#d9e1dc' } } },
+    MuiPaper: { defaultProps: { elevation: 0 }, styleOverrides: { root: { backgroundImage: 'none' }, outlined: { borderColor: '#e3e9e5' } } },
+    MuiCard: { styleOverrides: { root: { boxShadow: 'none', border: '1px solid #e3e9e5', borderRadius: 12 } } },
+    MuiChip: { styleOverrides: { root: { borderRadius: 6, fontSize: 12, fontWeight: 500 }, colorSuccess: { backgroundColor: '#eaf3ed', color: '#356549' }, colorPrimary: { backgroundColor: '#eaf0ed', color: '#254c3e' } } },
+    MuiDialog: { styleOverrides: { paper: { borderRadius: 14, boxShadow: '0 24px 90px #182c2426', margin: 16, width: 'calc(100% - 32px)' } } },
+    MuiDialogTitle: { styleOverrides: { root: { padding: '24px 28px 18px', fontSize: 18 } } },
+    MuiDialogContent: { styleOverrides: { root: { padding: '20px 28px' } } },
+    MuiDialogActions: { styleOverrides: { root: { padding: '12px 24px' } } },
+    MuiBackdrop: { styleOverrides: { root: { backgroundColor: 'rgba(25,38,31,.32)', backdropFilter: 'blur(3px)' } } },
+    MuiTableCell: { styleOverrides: { root: { borderColor: '#edf0ee', padding: '14px 16px' }, head: { backgroundColor: '#f6f8f6', color: '#657369', fontSize: 12, fontWeight: 600 } } },
+    MuiTableRow: { styleOverrides: { root: { '&:last-child td': { borderBottom: 0 } } } },
+    MuiTextField: { defaultProps: { size: 'small' } },
+    MuiOutlinedInput: { styleOverrides: { root: { backgroundColor: '#fff', fontSize: 14 }, notchedOutline: { borderColor: '#dce3de' } } },
+    MuiTabs: { styleOverrides: { root: { minHeight: 46 }, indicator: { height: 2 } } },
+    MuiTab: { styleOverrides: { root: { minHeight: 46, minWidth: 96, padding: '12px 20px', fontWeight: 500 } } },
+    MuiAlert: { styleOverrides: { root: { borderRadius: 8, fontSize: 13 } } },
+    MuiMenu: { styleOverrides: { paper: { border: '1px solid #e3e9e5', boxShadow: '0 8px 32px #263a2114' } } },
   },
-}); 
+});
